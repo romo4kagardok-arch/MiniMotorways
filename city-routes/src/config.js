@@ -117,35 +117,35 @@ export const SCORE = {
 /** Инструменты. requires — особенность карты; unlockWeek — неделя открытия. */
 export const TOOLS = [
   {
-    id: 'road', name: 'Дорога', key: '1', resource: 'roads', unlockWeek: 1,
+    id: 'road', short: 'Дорога', name: 'Дорога', key: '1', resource: 'roads', unlockWeek: 1,
     hint: 'Зажмите и ведите по карте. Каждая новая клетка дороги расходует 1 сегмент. Проведите назад — отмените участок.',
   },
   {
-    id: 'erase', name: 'Удаление', key: '2', resource: null, unlockWeek: 1,
+    id: 'erase', short: 'Снос', name: 'Удаление', key: '2', resource: null, unlockWeek: 1,
     hint: 'Проведите по дорогам, чтобы снести их — сегменты, мосты и тоннели вернутся. Касание светофора или кольца снимает только его.',
   },
   {
-    id: 'rebuild', name: 'Перестройка', key: '3', resource: null, unlockWeek: 1,
+    id: 'rebuild', short: 'Правка', name: 'Перестройка', key: '3', resource: null, unlockWeek: 1,
     hint: 'Коснитесь участка между перекрёстками, затем протяните новую трассу от светящегося конца. Старый участок исчезнет.',
   },
   {
-    id: 'bridge', name: 'Мост', key: '4', resource: 'bridges', requires: 'water', unlockWeek: 1,
+    id: 'bridge', short: 'Мост', name: 'Мост', key: '4', resource: 'bridges', requires: 'water', unlockWeek: 1,
     hint: 'Прямой мост через воду: зажмите на берегу и тяните через реку. Инструмент «Дорога» тоже ставит мосты автоматически.',
   },
   {
-    id: 'tunnel', name: 'Тоннель', key: '5', resource: 'tunnels', requires: 'mountain', unlockWeek: 1,
+    id: 'tunnel', short: 'Тоннель', name: 'Тоннель', key: '5', resource: 'tunnels', requires: 'mountain', unlockWeek: 1,
     hint: 'Прямой тоннель сквозь горы: зажмите у подножия и тяните через хребет.',
   },
   {
-    id: 'signal', name: 'Светофор', key: '6', resource: 'signals', unlockWeek: 2,
+    id: 'signal', short: 'Светоф.', name: 'Светофор', key: '6', resource: 'signals', unlockWeek: 2,
     hint: 'Коснитесь перекрёстка (3+ направления). Светофор пропускает потоки по очереди, машины не тормозят на зелёный.',
   },
   {
-    id: 'roundabout', name: 'Кольцо', key: '7', resource: 'roundabouts', unlockWeek: 3,
+    id: 'roundabout', short: 'Кольцо', name: 'Кольцо', key: '7', resource: 'roundabouts', unlockWeek: 3,
     hint: 'Коснитесь перекрёстка, чтобы построить кольцевую развязку: непрерывный поток и несколько машин одновременно.',
   },
   {
-    id: 'pan', name: 'Обзор', key: '8', resource: null, unlockWeek: 1,
+    id: 'pan', short: 'Обзор', name: 'Обзор', key: '8', resource: null, unlockWeek: 1,
     hint: 'Перемещение карты одним пальцем или мышью — ничего не строится.',
   },
 ];

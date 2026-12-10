@@ -42,7 +42,7 @@ export class Toolbar {
       btn.setAttribute('aria-label', t.name);
       btn.innerHTML = `
         <span class="tool-icon">${icon(t.id)}</span>
-        <span class="tool-name">${t.name}</span>
+        <span class="tool-name"><span class="full">${t.name}</span><span class="short">${t.short || t.name}</span></span>
         <span class="tool-count"></span>
         <span class="tool-lock">${icon('lock', 'xs')}</span>
         <span class="tool-key">${t.key}</span>`;

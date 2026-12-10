@@ -164,6 +164,9 @@ body.in-menu #world { cursor: default; }
   transform: translateY(18px);
 }
 .menu-panel.panel-settings { width: min(560px, 100%); }
+.menu-panel.panel-maps { display: flex; flex-direction: column; overflow: hidden; }
+.menu-panel.panel-maps .map-grid { flex: 1 1 auto; min-height: 0; overflow-y: auto; touch-action: pan-y; padding: 4px; margin: -4px; }
+.menu-panel.panel-maps .map-footer { flex: none; }
 .menu-panel.panel-maps.show,
 .menu-panel.panel-records.show,
 .menu-panel.panel-help.show,
@@ -407,7 +410,7 @@ body.in-menu #game-ui { display: none; }
 }
 .tool {
   position: relative;
-  width: 74px;
+  width: 80px;
   height: 66px;
   border: none;
   border-radius: 16px;
@@ -425,7 +428,8 @@ body.in-menu #game-ui { display: none; }
 .tool:active { transform: scale(0.95); }
 .tool.selected { background: var(--ink); color: #fff; }
 .tool .tool-icon .icon { width: 26px; height: 26px; }
-.tool-name { font-size: 11.5px; font-weight: 750; white-space: nowrap; }
+.tool-name { font-size: 11px; letter-spacing: -0.1px; font-weight: 750; white-space: nowrap; }
+.tool-name .short { display: none; }
 .tool-count {
   position: absolute;
   top: 4px;
@@ -461,7 +465,7 @@ body.in-menu #game-ui { display: none; }
   0%, 100% { box-shadow: none; }
   50% { box-shadow: 0 0 0 3px var(--green); }
 }
-@media (pointer: coarse) { .tool-key { display: none; } }
+@media (pointer: coarse) { .tool-key, .tip-title kbd { display: none; } }
 
 /* Контекстная панель перестройки */
 #context-panel {
@@ -588,6 +592,7 @@ body.in-menu #toasts { top: calc(20px + var(--sat)); }
 .pause-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .pause-actions .btn { justify-content: flex-start; }
 .pause-actions .btn.primary { grid-column: 1 / -1; justify-content: center; }
+.pause-actions .btn.danger { grid-column: 1 / -1; justify-content: center; }
 
 /* Награда недели */
 .week-gain { font-size: 15px; }
@@ -630,10 +635,10 @@ body.in-menu #toasts { top: calc(20px + var(--sat)); }
 .modal.results { width: min(560px, 100%); }
 .res-head { text-align: center; margin-bottom: 16px; }
 .res-cause { font-weight: 700; color: var(--coral); font-size: 14px; }
-.res-score span { display: block; font-size: 56px; font-weight: 900; line-height: 1.05; margin-top: 4px; }
-.res-score em { font-style: normal; font-weight: 750; color: var(--ink-2); font-size: 14px; }
+.res-score > span { display: block; font-size: 56px; font-weight: 900; line-height: 1.05; margin-top: 4px; }
+.res-score em { display: inline-flex; align-items: center; gap: 5px; font-style: normal; font-weight: 750; color: var(--ink-2); font-size: 14px; }
 .res-score.record em { color: #B07B14; }
-.res-score.record span { animation: pulse 0.6s ease 2; }
+.res-score.record > span { animation: pulse 0.6s ease 2; }
 .res-meta { color: var(--muted); font-size: 13px; margin-top: 6px; font-weight: 600; }
 .res-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .res-stat { display: grid; grid-template-columns: 20px 1fr auto; gap: 8px; align-items: center; background: var(--card-2); border-radius: 12px; padding: 9px 12px; font-size: 13.5px; }
@@ -678,7 +683,9 @@ body.layout-compact #toolbar {
   gap: 2px;
 }
 body.layout-compact .tool { flex: 1 1 0; width: auto; min-width: 0; height: 60px; border-radius: 14px; }
-body.layout-compact .tool-name { font-size: 10px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+body.layout-compact .tool-name { font-size: 10.5px; max-width: 100%; overflow: hidden; }
+body.layout-compact .tool-name .full { display: none; }
+body.layout-compact .tool-name .short { display: inline; }
 body.layout-compact .tool-count { top: 2px; right: 2px; min-width: 19px; height: 18px; line-height: 18px; font-size: 11px; padding: 0 4px; }
 body.layout-compact #context-panel { bottom: calc(82px + var(--sab)); }
 
@@ -745,7 +752,7 @@ body.layout-side #context-panel { bottom: calc(8px + var(--sab)); left: calc(50%
   .set-row input[type="range"] { grid-column: 1 / -1; grid-row: 2; }
   .set-row .seg { grid-column: 1 / -1; }
   .pause-actions { grid-template-columns: 1fr; }
-  .res-score span { font-size: 46px; }
+  .res-score > span { font-size: 46px; }
 }
 
 @media (max-height: 560px) and (orientation: landscape) {

@@ -4,61 +4,126 @@
 import { TILE, TERRAIN } from '../config.js';
 import { hashInt } from '../utils/rng.js';
 
-function roundRectPath(ctx, x, y, w, h, tl, tr, br, bl) {
-  ctx.moveTo(x + tl, y);
-  ctx.lineTo(x + w - tr, y);
-  if (tr) ctx.arcTo(x + w, y, x + w, y + tr, tr);
-  else ctx.lineTo(x + w, y);
-  ctx.lineTo(x + w, y + h - br);
-  if (br) ctx.arcTo(x + w, y + h, x + w - br, y + h, br);
-  else ctx.lineTo(x + w, y + h);
-  ctx.lineTo(x + bl, y + h);
-  if (bl) ctx.arcTo(x, y + h, x, y + h - bl, bl);
-  else ctx.lineTo(x, y + h);
-  ctx.lineTo(x, y + tl);
-  if (tl) ctx.arcTo(x, y, x + tl, y, tl);
-  else ctx.lineTo(x, y);
-  ctx.closePath();
-}
+// Природные контуры строятся по сглаженному полю принадлежности клеток:
+// бинарная маска -> мягкое размытие -> интерполяция на мелкую сетку ->
+// marching squares. Берега получаются плавными, без «лесенки» по клеткам.
+const SUB = 4;
+const ISO = 0.5;
 
-function blobPath(ctx, test, x0, y0, x1, y1, r, ox = 0, oy = 0) {
-  const T = TILE;
-  ctx.beginPath();
-  for (let y = y0; y < y1; y++) {
-    for (let x = x0; x < x1; x++) {
-      if (!test(x, y)) continue;
-      const n = test(x, y - 1);
-      const s = test(x, y + 1);
-      const e = test(x + 1, y);
-      const w = test(x - 1, y);
-      roundRectPath(ctx, x * T + ox, y * T + oy, T, T, !n && !w ? r : 0, !n && !e ? r : 0, !s && !e ? r : 0, !s && !w ? r : 0);
+/** Поле для области [x0,x1)×[y0,y1) (в клетках) по предикату test(x, y). */
+function sampleField(test, x0, y0, x1, y1) {
+  const gx0 = x0 - 1;
+  const gy0 = y0 - 1;
+  const gw = x1 - x0 + 2;
+  const gh = y1 - y0 + 2;
+  const rw = gw + 2;
+  const raw = new Uint8Array(rw * (gh + 2));
+  for (let j = 0; j < gh + 2; j++) {
+    for (let i = 0; i < rw; i++) raw[j * rw + i] = test(gx0 - 1 + i, gy0 - 1 + j) ? 1 : 0;
+  }
+  const F = new Float32Array(gw * gh);
+  for (let j = 0; j < gh; j++) {
+    for (let i = 0; i < gw; i++) {
+      const k = (j + 1) * rw + (i + 1);
+      const orth = raw[k - 1] + raw[k + 1] + raw[k - rw] + raw[k + rw];
+      const diag = raw[k - rw - 1] + raw[k - rw + 1] + raw[k + rw - 1] + raw[k + rw + 1];
+      F[j * gw + i] = raw[k] * 0.6 + orth * 0.075 + diag * 0.025;
     }
   }
+  const sw = (gw - 1) * SUB + 1;
+  const sh = (gh - 1) * SUB + 1;
+  const S = new Float32Array(sw * sh);
+  let any = false;
+  for (let sj = 0; sj < sh; sj++) {
+    const fy = sj / SUB;
+    const iy = Math.min(gh - 2, Math.floor(fy));
+    let ty = fy - iy;
+    ty = ty * ty * (3 - 2 * ty);
+    for (let si = 0; si < sw; si++) {
+      const fx = si / SUB;
+      const ix = Math.min(gw - 2, Math.floor(fx));
+      let tx = fx - ix;
+      tx = tx * tx * (3 - 2 * tx);
+      const a = F[iy * gw + ix];
+      const b = F[iy * gw + ix + 1];
+      const c = F[(iy + 1) * gw + ix];
+      const d = F[(iy + 1) * gw + ix + 1];
+      const v = (a + (b - a) * tx) * (1 - ty) + (c + (d - c) * tx) * ty;
+      S[sj * sw + si] = v;
+      if (v >= ISO) any = true;
+    }
+  }
+  return { S, sw, sh, ox: (gx0 + 0.5) * TILE, oy: (gy0 + 0.5) * TILE, step: TILE / SUB, any };
 }
 
-function filletPath(ctx, test, x0, y0, x1, y1, r, ox = 0, oy = 0) {
-  const T = TILE;
+const PX = new Float32Array(8);
+const PY = new Float32Array(8);
+const PE = new Uint8Array(8);
+
+/** Строит путь фигуры (fill) или только её контура (stroke). */
+function fieldPath(ctx, fld, dx = 0, dy = 0, strokeOnly = false) {
   ctx.beginPath();
-  const fillet = (cx, cy, ax, ay, bx, by) => {
-    ctx.moveTo(cx, cy);
-    ctx.lineTo(ax, ay);
-    ctx.arcTo(cx, cy, bx, by, r);
-    ctx.closePath();
-  };
-  for (let y = y0; y < y1; y++) {
-    for (let x = x0; x < x1; x++) {
-      if (test(x, y)) continue;
-      const px = x * T + ox;
-      const py = y * T + oy;
-      const W = test(x - 1, y);
-      const E = test(x + 1, y);
-      const N = test(x, y - 1);
-      const S = test(x, y + 1);
-      if (W && N && test(x - 1, y - 1)) fillet(px, py, px + r, py, px, py + r);
-      if (E && N && test(x + 1, y - 1)) fillet(px + T, py, px + T - r, py, px + T, py + r);
-      if (E && S && test(x + 1, y + 1)) fillet(px + T, py + T, px + T - r, py + T, px + T, py + T - r);
-      if (W && S && test(x - 1, y + 1)) fillet(px, py + T, px + r, py + T, px, py + T - r);
+  if (!fld.any) return;
+  const { S, sw, sh, step } = fld;
+  const ox = fld.ox + dx;
+  const oy = fld.oy + dy;
+  for (let j = 0; j < sh - 1; j++) {
+    let run = -1;
+    const y = oy + j * step;
+    for (let i = 0; i < sw - 1; i++) {
+      const a = S[j * sw + i];
+      const b = S[j * sw + i + 1];
+      const c = S[(j + 1) * sw + i + 1];
+      const d = S[(j + 1) * sw + i];
+      const ia = a >= ISO;
+      const ib = b >= ISO;
+      const ic = c >= ISO;
+      const id = d >= ISO;
+      if (ia && ib && ic && id) {
+        if (!strokeOnly && run < 0) run = i;
+        continue;
+      }
+      if (run >= 0) {
+        ctx.rect(ox + run * step, y, (i - run) * step, step);
+        run = -1;
+      }
+      if (!ia && !ib && !ic && !id) continue;
+      const x = ox + i * step;
+      // Обход: углы TL, TR, BR, BL и точки пересечения на рёбрах между ними.
+      const cv = [a, b, c, d];
+      const cin = [ia, ib, ic, id];
+      const cxs = [x, x + step, x + step, x];
+      const cys = [y, y, y + step, y + step];
+      let n = 0;
+      for (let k = 0; k < 4; k++) {
+        if (cin[k]) {
+          PX[n] = cxs[k];
+          PY[n] = cys[k];
+          PE[n++] = 0;
+        }
+        const k2 = (k + 1) & 3;
+        if (cin[k] !== cin[k2]) {
+          const t = (ISO - cv[k]) / (cv[k2] - cv[k]);
+          PX[n] = cxs[k] + (cxs[k2] - cxs[k]) * t;
+          PY[n] = cys[k] + (cys[k2] - cys[k]) * t;
+          PE[n++] = 1;
+        }
+      }
+      if (strokeOnly) {
+        for (let k = 0; k < n; k++) {
+          const k2 = (k + 1) % n;
+          if (PE[k] && PE[k2]) {
+            ctx.moveTo(PX[k], PY[k]);
+            ctx.lineTo(PX[k2], PY[k2]);
+          }
+        }
+      } else {
+        ctx.moveTo(PX[0], PY[0]);
+        for (let k = 1; k < n; k++) ctx.lineTo(PX[k], PY[k]);
+        ctx.closePath();
+      }
     }
+    if (run >= 0) ctx.rect(ox + run * step, y, (sw - 1 - run) * step, step);
   }
 }
 
@@ -144,41 +209,41 @@ export class TerrainRenderer {
     ctx.globalAlpha = 1;
 
     // Заповедники.
-    const isReserve = (x, y) => ter(x, y) === TERRAIN.RESERVE;
-    blobPath(ctx, isReserve, x0, y0, x1, y1, T * 0.45);
-    ctx.fillStyle = th.reserve;
-    ctx.fill();
-    ctx.save();
-    ctx.setLineDash([T * 0.16, T * 0.12]);
-    ctx.strokeStyle = th.reserveEdge;
-    ctx.lineWidth = T * 0.06;
-    ctx.stroke();
-    ctx.restore();
-    filletPath(ctx, isReserve, x0, y0, x1, y1, T * 0.45);
-    ctx.fillStyle = th.reserve;
-    ctx.fill();
+    const reserveF = sampleField((x, y) => ter(x, y) === TERRAIN.RESERVE, x0, y0, x1, y1);
+    if (reserveF.any) {
+      fieldPath(ctx, reserveF);
+      ctx.fillStyle = th.reserve;
+      ctx.fill();
+      fieldPath(ctx, reserveF, 0, 0, true);
+      ctx.save();
+      ctx.setLineDash([T * 0.16, T * 0.12]);
+      ctx.strokeStyle = th.reserveEdge;
+      ctx.lineWidth = T * 0.06;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Вода: песчаный берег, затем уровни глубины.
-    const water = (x, y) => ter(x, y) === TERRAIN.WATER;
-    ctx.lineJoin = 'round';
-    blobPath(ctx, water, x0, y0, x1, y1, T * 0.45);
-    ctx.strokeStyle = th.sand;
-    ctx.lineWidth = T * 0.34;
-    ctx.stroke();
-    ctx.fillStyle = th.water[0];
-    ctx.fill();
-    filletPath(ctx, water, x0, y0, x1, y1, T * 0.45);
-    ctx.lineWidth = T * 0.34;
-    ctx.stroke();
-    ctx.fill();
     const wd = map.waterDist;
-    const depth = (k) => (x, y) => ter(x, y) === TERRAIN.WATER && wd[cy(y) * w + cx(x)] >= k;
-    for (let k = 2; k <= 3; k++) {
-      ctx.fillStyle = th.water[k - 1];
-      blobPath(ctx, depth(k), x0, y0, x1, y1, T * 0.5);
+    const waterF = sampleField((x, y) => ter(x, y) === TERRAIN.WATER, x0, y0, x1, y1);
+    if (waterF.any) {
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      fieldPath(ctx, waterF, 0, 0, true);
+      ctx.strokeStyle = th.sand;
+      ctx.lineWidth = T * 0.3;
+      ctx.stroke();
+      fieldPath(ctx, waterF);
+      ctx.fillStyle = th.water[0];
       ctx.fill();
-      filletPath(ctx, depth(k), x0, y0, x1, y1, T * 0.5);
-      ctx.fill();
+      for (let k = 2; k <= 3; k++) {
+        const f = sampleField((x, y) => ter(x, y) === TERRAIN.WATER && wd[cy(y) * w + cx(x)] >= k, x0, y0, x1, y1);
+        if (!f.any) continue;
+        fieldPath(ctx, f);
+        ctx.fillStyle = th.water[k - 1];
+        ctx.fill();
+      }
     }
     // Лёгкие блики на воде.
     ctx.strokeStyle = th.waterLine;
@@ -201,20 +266,15 @@ export class TerrainRenderer {
 
     // Горы — террасы по расстоянию до подножия.
     const md = map.mountainDist;
-    const mountainLevel = (k) => (x, y) => ter(x, y) === TERRAIN.MOUNTAIN && md[cy(y) * w + cx(x)] >= k;
     const levels = th.mountain.length;
     for (let k = 1; k <= levels + 1; k++) {
-      const test = mountainLevel(k);
-      const r = T * (0.42 + k * 0.04);
+      const f = sampleField((x, y) => ter(x, y) === TERRAIN.MOUNTAIN && md[cy(y) * w + cx(x)] >= k, x0, y0, x1, y1);
+      if (!f.any) break;
+      fieldPath(ctx, f, T * 0.05, T * 0.09);
       ctx.fillStyle = 'rgba(70,55,40,0.13)';
-      blobPath(ctx, test, x0, y0, x1, y1, r, T * 0.05, T * 0.09);
       ctx.fill();
-      filletPath(ctx, test, x0, y0, x1, y1, r, T * 0.05, T * 0.09);
-      ctx.fill();
+      fieldPath(ctx, f);
       ctx.fillStyle = k > levels ? th.snow : th.mountain[k - 1];
-      blobPath(ctx, test, x0, y0, x1, y1, r);
-      ctx.fill();
-      filletPath(ctx, test, x0, y0, x1, y1, r);
       ctx.fill();
     }
     // Каменистая фактура.

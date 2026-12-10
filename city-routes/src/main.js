@@ -95,15 +95,25 @@ class App {
     this.renderer.setMap(this.game.map);
     const W = this.game.map.w * TILE;
     const H = this.game.map.h * TILE;
-    const z = Math.max(cam.fitZoom(W, H, 0) * 1.25, cam.minZoom);
-    cam.jumpTo(W / 2, H / 2, z);
+    cam.jumpTo(W / 2, H / 2, this.demoZoom());
     this.demoTime = 0;
+  }
+
+  /** Масштаб демо-карты: заполняет экран целиком (как background-size: cover). */
+  demoZoom(k = 1) {
+    const g = this.game;
+    const cam = this.renderer.camera;
+    const W = g.map.w * TILE;
+    const H = g.map.h * TILE;
+    const cover = Math.max(this.renderer.cssW / W, this.renderer.cssH / H);
+    return Math.max(cover * 1.08 * k, cam.minZoom);
   }
 
   toMenu(panel = 'main') {
     clearTimeout(this.gameOverTimer);
     if (this.state === 'play' && this.game && !this.game.over) this.autosave();
     this.dialogs.closeAll();
+    this.dialogs.toastRoot.innerHTML = '';
     this.state = 'menu';
     this.hud.show(false);
     this.toolbar.showContext(false);
@@ -191,6 +201,7 @@ class App {
     }
     this.game = game;
     this.state = 'play';
+    this.dialogs.toastRoot.innerHTML = '';
     this.menu.hide();
     document.body.classList.remove('in-menu');
     document.body.classList.add('in-game');
@@ -563,6 +574,7 @@ class App {
     this.pointerScreen = null;
     if (!g) return;
     g.builder.end();
+    if (this.lastPointerType !== 'mouse') g.builder.setHover(null, null);
     this.toolbar.update(g, this.tool);
   }
 
@@ -678,7 +690,7 @@ class App {
         const W = g.map.w * TILE;
         const H = g.map.h * TILE;
         const t = this.demoTime;
-        const z = Math.max(cam.fitZoom(W, H, 0) * (1.3 + Math.sin(t * 0.05) * 0.12), cam.minZoom);
+        const z = this.demoZoom(1 + Math.sin(t * 0.05) * 0.06);
         cam.jumpTo(W / 2 + Math.sin(t * 0.07) * W * 0.12, H / 2 + Math.cos(t * 0.05) * H * 0.1, z);
       }
       g.update(dt);
