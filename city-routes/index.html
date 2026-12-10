@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="theme-color" content="#EEEAE0">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="description" content="CITY ROUTES — стратегия о строительстве дорог и управлении трафиком растущего города.">
+  <title>CITY ROUTES</title>
+  <link rel="icon" href="assets/images/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="in-menu">
+  <canvas id="world" data-tool="road" aria-label="Карта города"></canvas>
+
+  <div id="game-ui">
+    <div id="hud" class="hidden"></div>
+    <div id="context-panel" role="region" aria-label="Перестройка участка"></div>
+    <nav id="toolbar" aria-label="Инструменты"></nav>
+  </div>
+
+  <div id="screen-menu" class="hidden"></div>
+  <div id="tooltip" role="tooltip"></div>
+  <div id="modal-root"></div>
+  <div id="toasts" aria-live="polite"></div>
+
+  <div id="fatal" hidden>
+    <div class="fatal-card">
+      <h2>Не удалось запустить игру</h2>
+      <p>Обновите страницу. Если ошибка повторяется — сообщите о ней, приложив текст ниже.</p>
+      <pre></pre>
+    </div>
+  </div>
+
+  <noscript><div class="noscript">Для игры нужен включённый JavaScript.</div></noscript>
+
+  <script>
+    // Игра использует ES-модули: при открытии файла напрямую (file://) браузер их не загрузит.
+    setTimeout(function () {
+      if (window.__CR) return;
+      var el = document.getElementById('fatal');
+      el.hidden = false;
+      el.querySelector('h2').textContent = location.protocol === 'file:'
+        ? 'Запустите игру через локальный сервер'
+        : 'Игра загружается дольше обычного';
+      el.querySelector('p').textContent = location.protocol === 'file:'
+        ? 'Браузер не загружает модули с диска. В папке city-routes выполните: python3 -m http.server 8080 — и откройте http://localhost:8080'
+        : 'Проверьте подключение и обновите страницу. Нужен современный браузер (Chrome, Firefox, Safari, Edge).';
+    }, 4000);
+  </script>
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

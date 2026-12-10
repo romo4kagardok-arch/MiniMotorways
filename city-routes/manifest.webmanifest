@@ -1,0 +1,13 @@
+{
+  "name": "CITY ROUTES",
+  "short_name": "City Routes",
+  "description": "Стратегия о строительстве дорог и управлении трафиком растущего города.",
+  "start_url": "./index.html",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#EEEAE0",
+  "theme_color": "#EEEAE0",
+  "icons": [
+    { "src": "assets/images/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
