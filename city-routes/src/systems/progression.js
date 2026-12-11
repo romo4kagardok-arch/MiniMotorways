@@ -21,7 +21,14 @@ export class Progression {
     this.goalIndex = 0;
     this.pendingReward = null;
     this.unlockedTools = new Set();
-    for (const t of this.availableTools()) if (t.unlockWeek <= 1) this.unlockedTools.add(t.id);
+    for (const t of this.availableTools()) if (t.unlockWeek <= 1 || this.diff.unlockAll) this.unlockedTools.add(t.id);
+  }
+
+  /** Стартовый запас, который выдаётся вместе с открытием инструмента. */
+  grantToolStock(id) {
+    if (id === 'signal') this.game.resources.add({ signals: 2 });
+    if (id === 'roundabout') this.game.resources.add({ roundabouts: 1 });
+    if (id === 'highway') this.game.resources.add({ highways: 1 });
   }
 
   get pace() {
@@ -60,6 +67,10 @@ export class Progression {
   setupStart() {
     const map = this.game.map;
     const a = map.active;
+    // Всё открыто сразу (бесконечный режим) — сразу и стартовый запас этих инструментов.
+    if (this.diff.unlockAll) {
+      for (const t of this.availableTools()) if (t.unlockWeek > 1) this.grantToolStock(t.id);
+    }
     const color = this.def.colorOrder[0];
     this.colorsUsed.push(color);
     const center = { x: (a.x0 + a.x1) / 2, y: (a.y0 + a.y1) / 2 };
@@ -194,9 +205,7 @@ export class Progression {
         if (t.unlockWeek === this.week && !this.unlockedTools.has(t.id)) {
           this.unlockedTools.add(t.id);
           unlocked.push(t);
-          if (t.id === 'signal') this.game.resources.add({ signals: 2 });
-          if (t.id === 'roundabout') this.game.resources.add({ roundabouts: 1 });
-          if (t.id === 'highway') this.game.resources.add({ highways: 1 });
+          this.grantToolStock(t.id);
         }
       }
       this.pendingReward = { week: this.week, options: this.makeRewardOptions(), unlocked: unlocked.map((t) => t.id) };
@@ -383,6 +392,7 @@ export class Progression {
     this.goalIndex = Math.max(0, Math.floor(num(d.goalIndex, 0)));
     const valid = new Set(TOOLS.map((t) => t.id));
     this.unlockedTools = new Set((d.unlockedTools || []).filter((t) => valid.has(t)));
+    if (this.diff.unlockAll) for (const t of this.availableTools()) this.unlockedTools.add(t.id);
     const pr = d.pendingReward;
     this.pendingReward = pr && Array.isArray(pr.options) ? { week: pr.week, options: pr.options, unlocked: pr.unlocked || [] } : null;
   }

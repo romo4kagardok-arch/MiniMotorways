@@ -248,6 +248,7 @@ body.in-menu #screen-menu:has(.panel-maps, .panel-records, .panel-help, .panel-s
 .map-best { font-size: 12.5px; font-weight: 700; color: var(--ink-2); }
 .map-lock { position: absolute; top: 10px; right: 10px; width: 34px; height: 34px; border-radius: 12px; background: rgba(255, 255, 255, 0.92); display: flex; align-items: center; justify-content: center; box-shadow: var(--shadow); }
 .map-lock .icon { width: 18px; height: 18px; }
+.map-lock[hidden] { display: none; }
 
 .map-footer { display: grid; grid-template-columns: 1.2fr 1fr auto; gap: 18px; align-items: center; margin-top: 18px; }
 .map-desc { color: var(--ink-2); font-size: 14px; line-height: 1.4; }
@@ -935,10 +936,12 @@ const DIFFICULTY = {
     scoreMul: 1.35, gameOver: true, weekLength: 65,
   },
   endless: {
-    id: 'endless', name: 'Бесконечный', desc: 'Без поражения: перегрузка лишь отнимает очки. Стройте сколько хотите.',
+    id: 'endless', name: 'Бесконечный', desc: 'Без поражения: перегрузка лишь отнимает очки. Все карты и инструменты открыты сразу.',
     startRoads: 44, weeklyRoads: 13, pinStart: 8.5, pinMin: 3.4, rampMinutes: 24,
     overloadPins: 6, overloadTime: 50, houseEvery: 10, destEvery: 72, colorEvery: 180,
     scoreMul: 1, gameOver: false, weekLength: 75,
+    /** Все карты и инструменты доступны с первой минуты. */
+    unlockAll: true,
   },
 };
 
@@ -5669,7 +5672,14 @@ class Progression {
     this.goalIndex = 0;
     this.pendingReward = null;
     this.unlockedTools = new Set();
-    for (const t of this.availableTools()) if (t.unlockWeek <= 1) this.unlockedTools.add(t.id);
+    for (const t of this.availableTools()) if (t.unlockWeek <= 1 || this.diff.unlockAll) this.unlockedTools.add(t.id);
+  }
+
+  /** Стартовый запас, который выдаётся вместе с открытием инструмента. */
+  grantToolStock(id) {
+    if (id === 'signal') this.game.resources.add({ signals: 2 });
+    if (id === 'roundabout') this.game.resources.add({ roundabouts: 1 });
+    if (id === 'highway') this.game.resources.add({ highways: 1 });
   }
 
   get pace() {
@@ -5708,6 +5718,10 @@ class Progression {
   setupStart() {
     const map = this.game.map;
     const a = map.active;
+    // Всё открыто сразу (бесконечный режим) — сразу и стартовый запас этих инструментов.
+    if (this.diff.unlockAll) {
+      for (const t of this.availableTools()) if (t.unlockWeek > 1) this.grantToolStock(t.id);
+    }
     const color = this.def.colorOrder[0];
     this.colorsUsed.push(color);
     const center = { x: (a.x0 + a.x1) / 2, y: (a.y0 + a.y1) / 2 };
@@ -5842,9 +5856,7 @@ class Progression {
         if (t.unlockWeek === this.week && !this.unlockedTools.has(t.id)) {
           this.unlockedTools.add(t.id);
           unlocked.push(t);
-          if (t.id === 'signal') this.game.resources.add({ signals: 2 });
-          if (t.id === 'roundabout') this.game.resources.add({ roundabouts: 1 });
-          if (t.id === 'highway') this.game.resources.add({ highways: 1 });
+          this.grantToolStock(t.id);
         }
       }
       this.pendingReward = { week: this.week, options: this.makeRewardOptions(), unlocked: unlocked.map((t) => t.id) };
@@ -6031,6 +6043,7 @@ class Progression {
     this.goalIndex = Math.max(0, Math.floor(num(d.goalIndex, 0)));
     const valid = new Set(TOOLS.map((t) => t.id));
     this.unlockedTools = new Set((d.unlockedTools || []).filter((t) => valid.has(t)));
+    if (this.diff.unlockAll) for (const t of this.availableTools()) this.unlockedTools.add(t.id);
     const pr = d.pendingReward;
     this.pendingReward = pr && Array.isArray(pr.options) ? { week: pr.week, options: pr.options, unlocked: pr.unlocked || [] } : null;
   }
@@ -10087,20 +10100,31 @@ class Menu {
 
   // --- Выбор карты ------------------------------------------------------------
 
+  /** Карта доступна: открыта рекордом или выбран режим, где открыто всё (бесконечный). */
+  mapOpen(m, diffId = this.selectedDiff) {
+    const d = DIFFICULTY[diffId];
+    return isMapUnlocked(this.app.progress, m) || !!(d && d.unlockAll);
+  }
+
+  mapBestHtml(m) {
+    if (!this.mapOpen(m)) return `${icon('lock', 'xs')} Нужен рекорд ${formatNumber(m.unlockScore)} очков`;
+    const best = bestScore(this.app.progress, m.id, this.selectedDiff);
+    return best ? `${icon('trophy', 'xs')} ${formatNumber(best)}` : 'Ещё не пройдена';
+  }
+
   renderMaps() {
-    const app = this.app;
+    if (!MAPS.some((m) => m.id === this.selectedMap && this.mapOpen(m))) this.selectedMap = MAPS[0].id;
     const cards = MAPS.map((m) => {
-      const unlocked = isMapUnlocked(app.progress, m);
-      const best = bestScore(app.progress, m.id, this.selectedDiff);
+      const unlocked = this.mapOpen(m);
       const sel = m.id === this.selectedMap;
       return `<button class="map-card ${sel ? 'selected' : ''} ${unlocked ? '' : 'locked'}" data-map="${m.id}">
         <div class="map-thumb" data-thumb="${m.id}"></div>
         <div class="map-info">
           <div class="map-title"><b>${escapeHtml(m.name)}</b><span>${escapeHtml(m.subtitle)}</span></div>
           <div class="map-feats">${m.features.map((f) => `<i>${escapeHtml(f)}</i>`).join('')}</div>
-          <div class="map-best">${unlocked ? (best ? `${icon('trophy', 'xs')} ${formatNumber(best)}` : 'Ещё не пройдена') : `${icon('lock', 'xs')} Нужен рекорд ${formatNumber(m.unlockScore)} очков`}</div>
+          <div class="map-best">${this.mapBestHtml(m)}</div>
         </div>
-        ${unlocked ? '' : `<div class="map-lock">${icon('lock')}</div>`}
+        <div class="map-lock" ${unlocked ? 'hidden' : ''}>${icon('lock')}</div>
       </button>`;
     }).join('');
     const diffs = DIFFICULTY_ORDER.map((id) => `<button class="seg-btn ${id === this.selectedDiff ? 'on' : ''}" data-diff="${id}">${DIFFICULTY[id].name}</button>`).join('');
@@ -10188,6 +10212,7 @@ class Menu {
           <h3>${icon('goal', 'sm')} Цель</h3>
           <p>Маленькие домики ${dot(0)}${dot(1)}${dot(2)} отправляют машины к большим зданиям <b>своего цвета</b>. Над зданием появляются заказы — точки. Соедините дома и здания дорогами, чтобы машины успевали их выполнять.</p>
           <p>Если у здания копится слишком много заказов, вокруг него запускается таймер. Не успели — партия окончена (в бесконечном режиме — штраф).</p>
+          <p>В бесконечном режиме все карты и инструменты открыты сразу, вместе со стартовым запасом светофоров, колец и шоссе.</p>
         </section>
         <section>
           <h3>${icon('road', 'sm')} Дороги</h3>
@@ -10255,8 +10280,8 @@ class Menu {
         card.addEventListener('click', () => {
           app.audio.play('click');
           const def = MAPS.find((m) => m.id === card.dataset.map);
-          if (!isMapUnlocked(app.progress, def)) {
-            app.dialogs.toast(`Карта «${def.name}» откроется при рекорде ${formatNumber(def.unlockScore)} очков`, 'info', 'maplock');
+          if (!this.mapOpen(def)) {
+            app.dialogs.toast(`Карта «${def.name}» откроется при рекорде ${formatNumber(def.unlockScore)} очков — или играйте в бесконечном режиме`, 'info', 'maplock');
             return;
           }
           this.selectedMap = def.id;
@@ -10265,7 +10290,7 @@ class Menu {
         });
         card.addEventListener('dblclick', () => {
           const def = MAPS.find((m) => m.id === card.dataset.map);
-          if (isMapUnlocked(app.progress, def)) app.startGame(def.id, this.selectedDiff);
+          if (this.mapOpen(def)) app.startGame(def.id, this.selectedDiff);
         });
       });
       el.querySelectorAll('[data-diff]').forEach((b) => {
@@ -10274,13 +10299,18 @@ class Menu {
           this.selectedDiff = b.dataset.diff;
           el.querySelectorAll('[data-diff]').forEach((x) => x.classList.toggle('on', x === b));
           el.querySelector('[data-f="diffdesc"]').textContent = DIFFICULTY[this.selectedDiff].desc;
-          // Обновляем рекорды на карточках под выбранную сложность.
+          // Обновляем замки и рекорды на карточках под выбранную сложность.
+          if (!MAPS.some((m) => m.id === this.selectedMap && this.mapOpen(m))) this.selectedMap = MAPS[0].id;
           el.querySelectorAll('.map-card').forEach((card) => {
             const def = MAPS.find((m) => m.id === card.dataset.map);
-            if (!isMapUnlocked(app.progress, def)) return;
-            const best = bestScore(app.progress, def.id, this.selectedDiff);
-            card.querySelector('.map-best').innerHTML = best ? `${icon('trophy', 'xs')} ${formatNumber(best)}` : 'Ещё не пройдена';
+            const open = this.mapOpen(def);
+            card.classList.toggle('locked', !open);
+            card.classList.toggle('selected', def.id === this.selectedMap);
+            card.querySelector('.map-lock').hidden = open;
+            card.querySelector('.map-best').innerHTML = this.mapBestHtml(def);
           });
+          const selDef = MAPS.find((m) => m.id === this.selectedMap);
+          el.querySelector('[data-f="mapdesc"]').textContent = selDef.description;
         });
       });
       this.drawThumbs(el);

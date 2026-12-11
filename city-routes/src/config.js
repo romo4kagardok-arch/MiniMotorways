@@ -98,10 +98,12 @@ export const DIFFICULTY = {
     scoreMul: 1.35, gameOver: true, weekLength: 65,
   },
   endless: {
-    id: 'endless', name: 'Бесконечный', desc: 'Без поражения: перегрузка лишь отнимает очки. Стройте сколько хотите.',
+    id: 'endless', name: 'Бесконечный', desc: 'Без поражения: перегрузка лишь отнимает очки. Все карты и инструменты открыты сразу.',
     startRoads: 44, weeklyRoads: 13, pinStart: 8.5, pinMin: 3.4, rampMinutes: 24,
     overloadPins: 6, overloadTime: 50, houseEvery: 10, destEvery: 72, colorEvery: 180,
     scoreMul: 1, gameOver: false, weekLength: 75,
+    /** Все карты и инструменты доступны с первой минуты. */
+    unlockAll: true,
   },
 };
 

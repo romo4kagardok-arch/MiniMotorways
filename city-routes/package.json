@@ -7,6 +7,6 @@
   "scripts": {
     "start": "python3 -m http.server 8080",
     "build": "node tools/build-html.mjs",
-    "check": "node tests/rotate.test.js && node tests/highway.test.js && node tests/sim.test.js"
+    "check": "node tests/rotate.test.js && node tests/highway.test.js && node tests/endless.test.js && node tests/sim.test.js"
   }
 }
