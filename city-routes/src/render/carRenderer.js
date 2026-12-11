@@ -25,8 +25,11 @@ export class CarRenderer {
     this.W = W;
   }
 
-  /** base: матрица мира [k, ox, oy] — масштаб и смещение. */
-  draw(ctx, cars, base, view) {
+  /**
+   * base: матрица мира [k, ox, oy] — масштаб и смещение.
+   * elevated: true — только машины на эстакадах, false — только наземные.
+   */
+  draw(ctx, cars, base, view, elevated = false) {
     const T = TILE;
     const [k, ox, oy] = base;
     const L = this.L;
@@ -36,7 +39,7 @@ export class CarRenderer {
     const y0 = view.y0 - 1;
     const y1 = view.y1 + 1;
     for (const car of cars) {
-      if (!car.lane) continue;
+      if (!car.lane || !!car.elevated !== elevated) continue;
       if (car.x < x0 || car.x > x1 || car.y < y0 || car.y > y1) continue;
       const cos = Math.cos(car.angle);
       const sin = Math.sin(car.angle);

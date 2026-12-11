@@ -98,10 +98,17 @@ export class Renderer {
     if (game.builder) this.roadRenderer.drawPreview(ctx, game, time);
     if (tool && game.builder) this.roadRenderer.drawToolHints(ctx, game, tool, view, time);
 
-    this.carRenderer.draw(ctx, game.traffic.cars, [k, ox, oy], view);
+    this.carRenderer.draw(ctx, game.traffic.cars, [k, ox, oy], view, false);
     ctx.setTransform(k, 0, 0, k, ox, oy);
 
     this.buildingRenderer.draw(ctx, game, view, time);
+    // Шоссе и машины на них — над зданиями и обычными дорогами.
+    if (game.roads.highways.size) {
+      this.roadRenderer.drawHighways(ctx, game, view, time, this.settings);
+      this.carRenderer.draw(ctx, game.traffic.cars, [k, ox, oy], view, true);
+      ctx.setTransform(k, 0, 0, k, ox, oy);
+    }
+    if (game.builder) this.roadRenderer.drawHighwayPreview(ctx, game, time);
     this.drawFog(ctx, map, opts.dt || 0);
     game.effects.draw(ctx);
 

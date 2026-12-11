@@ -49,7 +49,8 @@ export class RoadRenderer {
     const w = roads.w;
     const cx = ((i % w) + 0.5) * T;
     const cy = (((i / w) | 0) + 0.5) * T;
-    const c = roads.conn[i];
+    // Съезды шоссе рисуются наземным отрезком до края клетки.
+    const c = roads.conn[i] | roads.hwMask[i];
     const dirs = [];
     for (let d = 0; d < 8; d++) if ((c >> d) & 1) dirs.push(d);
     const link = roads.link[i];
@@ -185,6 +186,200 @@ export class RoadRenderer {
 
     this.drawSpecials(ctx, game, view, time);
     this.drawPortals(ctx, roads, view);
+  }
+
+  /**
+   * Эстакады шоссе поверх зданий: тень на земле, опоры, бортики, полотно,
+   * разметка. Высота плавно растёт от съездов к середине.
+   */
+  drawHighways(ctx, game, view, time, settings) {
+    const roads = game.roads;
+    if (!roads.highways.size) return;
+    const T = TILE;
+    const W = ROAD_STYLE.width * T;
+    const vx0 = view.x0 - 2;
+    const vx1 = view.x1 + 2;
+    const vy0 = view.y0 - 2;
+    const vy1 = view.y1 + 2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const list = [];
+    for (const h of roads.highways.values()) {
+      const [x0, y0, , , , , x3, y3] = h.ctrl;
+      const bx0 = Math.min(x0, x3, h.ctrl[2], h.ctrl[4]);
+      const bx1 = Math.max(x0, x3, h.ctrl[2], h.ctrl[4]);
+      const by0 = Math.min(y0, y3, h.ctrl[3], h.ctrl[5]);
+      const by1 = Math.max(y0, y3, h.ctrl[3], h.ctrl[5]);
+      if (bx1 < vx0 || bx0 > vx1 || by1 < vy0 || by0 > vy1) continue;
+      list.push(h);
+    }
+    if (!list.length) return;
+    const lift = (s, L) => {
+      const e = Math.min(s, L - s);
+      const t = clamp(e / 1.1, 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+    // Тень (смещается тем сильнее, чем выше полотно) и опоры.
+    ctx.fillStyle = 'rgba(25,35,50,0.16)';
+    for (const h of list) {
+      const n = h.cum.length;
+      const left = [];
+      const right = [];
+      for (let i = 0; i < n; i++) {
+        const k = lift(h.cum[i], h.curveLen);
+        const [x, y, nx, ny] = this.hwFrame(h, i);
+        const sx = x * T + k * T * 0.1;
+        const sy = y * T + k * T * 0.24;
+        left.push(sx + nx * W * 0.62, sy + ny * W * 0.62);
+        right.push(sx - nx * W * 0.62, sy - ny * W * 0.62);
+      }
+      ctx.beginPath();
+      ctx.moveTo(left[0], left[1]);
+      for (let i = 2; i < left.length; i += 2) ctx.lineTo(left[i], left[i + 1]);
+      for (let i = right.length - 2; i >= 0; i -= 2) ctx.lineTo(right[i], right[i + 1]);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#B9B2A6';
+    for (const h of list) {
+      const step = 1.6;
+      const count = Math.max(1, Math.round(h.curveLen / step));
+      for (let j = 1; j < count; j++) {
+        const s = (h.curveLen * j) / count;
+        if (lift(s, h.curveLen) < 0.85) continue;
+        const i = this.hwIndexAt(h, s);
+        const [x, y] = this.hwFrame(h, i);
+        ctx.beginPath();
+        ctx.ellipse(x * T + T * 0.05, y * T + T * 0.12, T * 0.09, T * 0.13, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    // Полотно: бортики, асфальт, разметка, загруженность.
+    const paths = list.map((h) => this.hwPath(h));
+    ctx.strokeStyle = '#8F8778';
+    ctx.lineWidth = W + T * 0.2;
+    for (const p of paths) ctx.stroke(p);
+    ctx.strokeStyle = '#E8E1D3';
+    ctx.lineWidth = W + T * 0.14;
+    for (const p of paths) ctx.stroke(p);
+    ctx.strokeStyle = '#4A4E59';
+    ctx.lineWidth = W;
+    for (const p of paths) ctx.stroke(p);
+    ctx.save();
+    ctx.setLineDash([T * 0.16, T * 0.14]);
+    ctx.strokeStyle = 'rgba(255,214,102,0.7)';
+    ctx.lineWidth = T * 0.035;
+    for (const p of paths) ctx.stroke(p);
+    ctx.restore();
+    if (settings && settings.showCongestion) {
+      const cong = game.traffic.congestion;
+      ctx.lineWidth = T * 0.075;
+      ctx.globalAlpha = 0.85;
+      list.forEach((h, k) => {
+        const load = cong.loadOf(h.a, h.b);
+        if (load === undefined) return;
+        ctx.strokeStyle = loadColor(load);
+        ctx.stroke(paths[k]);
+      });
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /** Точка i осевой линии шоссе (в клетках) и единичная нормаль к ней. */
+  hwFrame(h, i) {
+    const pts = h.pts;
+    const n = h.cum.length - 1;
+    const a = Math.max(0, i - 1);
+    const b = Math.min(n, i + 1);
+    let dx = pts[b * 2] - pts[a * 2];
+    let dy = pts[b * 2 + 1] - pts[a * 2 + 1];
+    const l = Math.hypot(dx, dy) || 1;
+    dx /= l;
+    dy /= l;
+    return [pts[i * 2], pts[i * 2 + 1], -dy, dx];
+  }
+
+  hwIndexAt(h, s) {
+    const cum = h.cum;
+    let i = 0;
+    while (i < cum.length - 1 && cum[i] < s) i++;
+    return i;
+  }
+
+  /** Path2D осевой линии шоссе в пикселях мира (с наземными съездами). */
+  hwPath(h, w = null) {
+    const T = TILE;
+    const p = new Path2D();
+    const pts = h.pts;
+    if (w !== null) {
+      p.moveTo(((h.a % w) + 0.5) * T, (((h.a / w) | 0) + 0.5) * T);
+      p.lineTo(pts[0] * T, pts[1] * T);
+    } else {
+      p.moveTo(pts[0] * T, pts[1] * T);
+    }
+    for (let i = 2; i < pts.length; i += 2) p.lineTo(pts[i] * T, pts[i + 1] * T);
+    if (w !== null) p.lineTo(((h.b % w) + 0.5) * T, (((h.b / w) | 0) + 0.5) * T);
+    return p;
+  }
+
+  /** Предпросмотр шоссе (поверх зданий) и подсветка шоссе под сносом. */
+  drawHighwayPreview(ctx, game, time) {
+    const b = game.builder;
+    if (!b) return;
+    const roads = game.roads;
+    const T = TILE;
+    const w = roads.w;
+    const W = ROAD_STYLE.width * T;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (b.mode === 'erase' && b.eraseHw.size) {
+      ctx.strokeStyle = C.erase;
+      ctx.lineWidth = W * 1.3;
+      for (const id of b.eraseHw) {
+        const h = roads.highways.get(id);
+        if (h) ctx.stroke(this.hwPath(h, w));
+      }
+    }
+    if (b.mode !== 'highway') return;
+    const a = b.path[0];
+    const pulse = 0.5 + 0.5 * Math.sin(time * 6);
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.strokeStyle = C.preview;
+    ctx.lineWidth = T * 0.07;
+    ctx.beginPath();
+    ctx.arc(((a % w) + 0.5) * T, (((a / w) | 0) + 0.5) * T, T * (0.2 + pulse * 0.05), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    const plan = b.hwPlan;
+    if (!plan) return;
+    const h = { a: plan.a, b: plan.b, ...plan.geo };
+    const p = this.hwPath(h, w);
+    const color = plan.ok ? C.preview : C.invalid;
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = W + T * 0.2;
+    ctx.stroke(p);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = plan.ok ? 'rgba(74,78,89,0.75)' : 'rgba(226,85,60,0.45)';
+    ctx.lineWidth = W;
+    ctx.stroke(p);
+    ctx.save();
+    ctx.setLineDash([T * 0.16, T * 0.14]);
+    ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+    ctx.lineWidth = T * 0.035;
+    ctx.stroke(p);
+    ctx.restore();
+    for (const t of [plan.a, plan.b]) {
+      const x = ((t % w) + 0.5) * T;
+      const y = (((t / w) | 0) + 0.5) * T;
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.beginPath();
+      ctx.arc(x, y, T * (roads.kind[t] ? 0.12 : 0.09), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = T * 0.05;
+      ctx.stroke();
+    }
   }
 
   drawCongestion(ctx, game, view) {
@@ -377,9 +572,18 @@ export class RoadRenderer {
 
     // Поворот дома: старый подъезд исчезнет, новый идёт от дома к первой клетке.
     const rot = b.mode === 'build' ? b.rot : null;
-    if (rot && rot.removeOld) {
+    if (rot) {
       const p = new Path2D();
-      this.addTile(p, roads, rot.from);
+      if (rot.removeOld) {
+        this.addTile(p, roads, rot.from);
+      } else {
+        // Подключённый подъезд остаётся дорогой — исчезает только съезд к дому.
+        const d = roads.grid.dirBetween(rot.from, rot.house.doorTile);
+        const cx = ((rot.from % w) + 0.5) * T;
+        const cy = (((rot.from / w) | 0) + 0.5) * T;
+        p.moveTo(cx, cy);
+        p.lineTo(cx + DIRS[d][0] * T * 0.5, cy + DIRS[d][1] * T * 0.5);
+      }
       ctx.strokeStyle = C.erase;
       ctx.lineWidth = W * 1.15;
       ctx.stroke(p);
@@ -398,7 +602,7 @@ export class RoadRenderer {
       // Отметки новых клеток (расход сегментов).
       ctx.fillStyle = 'rgba(255,255,255,0.9)';
       for (const t of b.path) {
-        if ((roads.kind[t] && !b.isRemoved(t)) || (rot && t === rot.tile)) continue;
+        if ((roads.kind[t] && !b.isRemoved(t)) || (rot && t === rot.tile && !rot.cost)) continue;
         const ter = map.terrain[t];
         ctx.beginPath();
         ctx.arc(((t % w) + 0.5) * T, (((t / w) | 0) + 0.5) * T, T * (ter === TERRAIN.LAND ? 0.06 : 0.09), 0, Math.PI * 2);

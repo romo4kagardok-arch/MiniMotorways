@@ -4,8 +4,9 @@
 //
 // Узлы графа: клетки 0..N-1 и виртуальные узлы зданий N + индекс здания.
 // Здание соединено ровно с одной клеткой — своим подъездом (driveway).
-import { DIRS, DIR_LEN, MAX_BUILDINGS, TERRAIN, opposite } from '../config.js';
+import { DIRS, DIR_LEN, MAX_BUILDINGS, SIM, TERRAIN, opposite } from '../config.js';
 import { Emitter } from '../utils/events.js';
+import { highwayGeometry } from './highways.js';
 import { dirFromDelta } from '../map/grid.js';
 import { bytesToBase64, base64ToBytes } from '../utils/codec.js';
 
@@ -19,7 +20,7 @@ for (let i = 0; i < 256; i++) {
 }
 
 export function emptyRefund() {
-  return { roads: 0, bridges: 0, tunnels: 0, signals: 0, roundabouts: 0 };
+  return { roads: 0, bridges: 0, tunnels: 0, signals: 0, roundabouts: 0, highways: 0 };
 }
 
 export class RoadManager {
@@ -41,6 +42,14 @@ export class RoadManager {
     this.nextSpanId = 1;
     /** Особые перекрёстки: клетка -> 'signal' | 'roundabout'. */
     this.special = new Map();
+    /**
+     * Шоссе: ребро между двумя удалёнными клетками. hwMask — направления выезда
+     * на шоссе у клетки (заняты как подходы перекрёстка), hwAt: клетка*8+dir -> шоссе.
+     */
+    this.hwMask = new Uint8Array(n);
+    this.highways = new Map();
+    this.hwAt = new Map();
+    this.nextHwId = 1;
     /** Индекс здания -> { driveway, door, dir (от подъезда к двери) }. */
     this.buildingNodes = [];
     this.nodeX = new Float32Array(this.nodeCap);
@@ -71,9 +80,67 @@ export class RoadManager {
     return POPCOUNT[this.conn[i]];
   }
 
-  /** Степень узла с учётом подключённого здания. */
+  /** Степень узла с учётом подключённого здания и шоссе. */
   degree(i) {
-    return POPCOUNT[this.conn[i]] + (this.link[i] >= 0 ? 1 : 0);
+    return POPCOUNT[this.conn[i] | this.hwMask[i]] + (this.link[i] >= 0 ? 1 : 0);
+  }
+
+  // --- Шоссе -----------------------------------------------------------------
+
+  /** Шоссе между клетками a и b или null. */
+  hwBetween(a, b) {
+    if (a >= this.N || b >= this.N) return null;
+    const m = this.hwMask[a];
+    if (!m) return null;
+    for (let d = 0; d < 8; d++) {
+      if (!((m >> d) & 1)) continue;
+      const h = this.hwAt.get(a * 8 + d);
+      if (h && (h.a === a ? h.b : h.a) === b) return h;
+    }
+    return null;
+  }
+
+  hwOther(h, node) {
+    return node === h.a ? h.b : h.a;
+  }
+
+  hwDirAt(h, node) {
+    return node === h.a ? h.da : h.db;
+  }
+
+  /** Направление d у клетки занято дорогой, шоссе или подъездом здания. */
+  dirTaken(i, d) {
+    if (((this.conn[i] | this.hwMask[i]) >> d) & 1) return true;
+    const l = this.link[i];
+    return l >= 0 && this.buildingNodes[l] && this.buildingNodes[l].dir === d;
+  }
+
+  addHighway(a, b, da, db, ownA = false, ownB = false) {
+    const geo = highwayGeometry(this.w, a, b, da, db);
+    const h = { id: this.nextHwId++, a, b, da, db, ownA, ownB, ...geo };
+    this.highways.set(h.id, h);
+    this.hwAt.set(a * 8 + da, h);
+    this.hwAt.set(b * 8 + db, h);
+    this.hwMask[a] |= 1 << da;
+    this.hwMask[b] |= 1 << db;
+    return h;
+  }
+
+  /** Убирает шоссе (+1 шоссе в возврат) и оставшиеся без связей собственные съезды. */
+  removeHighway(h, refund = emptyRefund()) {
+    if (!this.highways.has(h.id)) return refund;
+    this.highways.delete(h.id);
+    this.hwAt.delete(h.a * 8 + h.da);
+    this.hwAt.delete(h.b * 8 + h.db);
+    this.hwMask[h.a] &= ~(1 << h.da);
+    this.hwMask[h.b] &= ~(1 << h.db);
+    refund.highways++;
+    for (const [t, own] of [[h.a, h.ownA], [h.b, h.ownB]]) {
+      if (own && this.kind[t] && !this.conn[t] && !this.hwMask[t] && this.link[t] < 0 && !this.locked[t]) {
+        this._clearTile(t, refund);
+      }
+    }
+    return refund;
   }
 
   isBuildingNode(node) {
@@ -84,7 +151,8 @@ export class RoadManager {
     const N = this.N;
     if (a < N && b < N) {
       const d = this.grid.dirBetween(a, b);
-      return d >= 0 && this.hasConn(a, d);
+      if (d >= 0) return this.hasConn(a, d);
+      return this.hwBetween(a, b) !== null;
     }
     if (a >= N && b < N) return this.link[b] === a - N;
     if (b >= N && a < N) return this.link[a] === b - N;
@@ -93,7 +161,12 @@ export class RoadManager {
 
   dirBetweenNodes(a, b) {
     const N = this.N;
-    if (a < N && b < N) return this.grid.dirBetween(a, b);
+    if (a < N && b < N) {
+      const d = this.grid.dirBetween(a, b);
+      if (d >= 0) return d;
+      const h = this.hwBetween(a, b);
+      return h ? this.hwDirAt(h, a) : -1;
+    }
     if (a < N && b >= N) {
       const bn = this.buildingNodes[b - N];
       return bn ? bn.dir : -1;
@@ -108,9 +181,26 @@ export class RoadManager {
   edgeLength(a, b) {
     if (a < this.N && b < this.N) {
       const d = this.grid.dirBetween(a, b);
-      return d >= 0 ? DIR_LEN[d] : 1;
+      if (d >= 0) return DIR_LEN[d];
+      const h = this.hwBetween(a, b);
+      return h ? h.len : 1;
     }
     return 1;
+  }
+
+  /** Длина ребра «во времени»: по шоссе едут быстрее. */
+  edgeTravelLength(a, b) {
+    const h = a < this.N && b < this.N && this.grid.dirBetween(a, b) < 0 ? this.hwBetween(a, b) : null;
+    return h ? h.len / SIM.highwaySpeed : this.edgeLength(a, b);
+  }
+
+  /** Половина ребра a-b, примыкающая к узлу a (для поз машин у перекрёстка). */
+  halfLen(a, b) {
+    if (a >= this.N || b >= this.N) return 0.5;
+    const d = this.grid.dirBetween(a, b);
+    if (d >= 0) return DIR_LEN[d] * 0.5;
+    const h = this.hwBetween(a, b);
+    return h ? DIR_LEN[this.hwDirAt(h, a)] * 0.5 : 0.5;
   }
 
   /** Обход соседей узла: fn(neighbor, dir, length). */
@@ -130,13 +220,22 @@ export class RoadManager {
     }
     const l = this.link[node];
     if (l >= 0) fn(N + l, this.buildingNodes[l].dir, 1);
+    const m = this.hwMask[node];
+    if (m) {
+      for (let d = 0; d < 8; d++) {
+        if (!((m >> d) & 1)) continue;
+        const h = this.hwAt.get(node * 8 + d);
+        if (h) fn(this.hwOther(h, node), d, h.len);
+      }
+    }
   }
 
   /** Направления всех подходов к узлу (для светофоров и колец). */
   approachDirs(node) {
     const out = [];
     if (node >= this.N) return out;
-    for (let d = 0; d < 8; d++) if (this.hasConn(node, d)) out.push(d);
+    const c = this.conn[node] | this.hwMask[node];
+    for (let d = 0; d < 8; d++) if ((c >> d) & 1) out.push(d);
     const l = this.link[node];
     if (l >= 0) out.push(this.buildingNodes[l].dir);
     return out;
@@ -160,6 +259,8 @@ export class RoadManager {
     }
     const dc = dirFromDelta(-dx, dy);
     if (this.hasConn(c1, dc)) return 'cross';
+    // Диагональный съезд шоссе тоже занимает угол клетки.
+    if ((this.hwMask[c1] >> dc) & 1 || (this.hwMask[c2] >> opposite(dc)) & 1) return 'cross';
     return null;
   }
 
@@ -212,6 +313,13 @@ export class RoadManager {
   }
 
   _clearTile(i, refund) {
+    const hws = [];
+    if (this.hwMask[i]) {
+      for (let d = 0; d < 8; d++) {
+        const h = (this.hwMask[i] >> d) & 1 ? this.hwAt.get(i * 8 + d) : null;
+        if (h) hws.push(h);
+      }
+    }
     const c = this.conn[i];
     for (let d = 0; d < 8; d++) {
       if ((c >> d) & 1) {
@@ -232,6 +340,8 @@ export class RoadManager {
     this.span[i] = -1;
     this.anim.delete(i);
     this.tileCount--;
+    // Шоссе с этим концом исчезает (после очистки клетки, чтобы не зациклиться).
+    for (const h of hws) this.removeHighway(h, refund);
   }
 
   /** Удаление клетки (или всего пролёта моста/тоннеля). Подъезды зданий удалить нельзя. */
@@ -310,6 +420,7 @@ export class RoadManager {
       paid: bytesToBase64(this.paid),
       spans: [...this.spans.values()].map((s) => [s.kind, s.dir, s.tiles]),
       special: [...this.special.entries()],
+      highways: [...this.highways.values()].map((h) => [h.a, h.b, h.da, h.db, h.ownA ? 1 : 0, h.ownB ? 1 : 0]),
     };
   }
 
@@ -348,6 +459,20 @@ export class RoadManager {
     this.special.clear();
     for (const [i, type] of data.special || []) {
       if (type === 'signal' || type === 'roundabout') this.special.set(i, type);
+    }
+    this.highways.clear();
+    this.hwAt.clear();
+    this.hwMask.fill(0);
+    this.nextHwId = 1;
+    for (const e of Array.isArray(data.highways) ? data.highways : []) {
+      const [a, b, da, db, oa, ob] = Array.isArray(e) ? e : [];
+      const okTile = (t) => Number.isInteger(t) && t >= 0 && t < n && this.kind[t] === KIND.ROAD;
+      const okDir = (d) => Number.isInteger(d) && d >= 0 && d < 8;
+      if (!okTile(a) || !okTile(b) || a === b || !okDir(da) || !okDir(db)) throw new Error('Повреждённое шоссе');
+      if (((this.conn[a] | this.hwMask[a]) >> da) & 1 || ((this.conn[b] | this.hwMask[b]) >> db) & 1) throw new Error('Шоссе пересекается с дорогой');
+      const dist = Math.hypot((a % this.w) - (b % this.w), ((a / this.w) | 0) - ((b / this.w) | 0));
+      if (dist < SIM.highwayMin - 0.01 || dist > SIM.highwayMax + 0.01) throw new Error('Неверная длина шоссе');
+      this.addHighway(a, b, da, db, oa === 1, ob === 1);
     }
     this.anim.clear();
   }

@@ -15,6 +15,7 @@ import {
   createSignal, updateSignal, signalIsGreen, ringCanEnter, RING_ENTRY,
 } from '../roads/intersections.js';
 import { KIND } from '../roads/roadManager.js';
+import { sampleHighway } from '../roads/highways.js';
 import { clamp, mod, TAU } from '../utils/math.js';
 
 const SPACING = SIM.carLength + SIM.minGap;
@@ -59,7 +60,7 @@ export class TrafficManager {
     const key = this.laneKey(a, b);
     let lane = this.lanes.get(key);
     if (!lane) {
-      lane = { key, from: a, to: b, len: this.roads.edgeLength(a, b), cars: [], reserved: 0, load: 0 };
+      lane = { key, from: a, to: b, len: this.roads.edgeLength(a, b), hw: this.roads.hwBetween(a, b), cars: [], reserved: 0, load: 0 };
       this.lanes.set(key, lane);
     }
     return lane;
@@ -174,7 +175,7 @@ export class TrafficManager {
     if (idx > 0) limit = laneCars[idx - 1].d - car.d - SPACING;
     const b = route[e + 1];
     const last = e + 2 >= route.length;
-    let vmax = SIM.maxSpeed;
+    let vmax = lane.hw ? SIM.maxSpeed * SIM.highwaySpeed : SIM.maxSpeed;
 
     if (last) {
       if (car.state === 'stuck') {
@@ -396,28 +397,49 @@ export class TrafficManager {
     const r = this.roads;
     const route = car.route;
     const e = car.e;
-    const L = car.lane.len;
+    const lane = car.lane;
+    const L = lane.len;
     const d = car.d;
+    const A = route[e];
+    const B = route[e + 1];
+    // Ребро делится на две половины, примыкающие к узлам; у шоссе между
+    // наземными съездами (hA, hB) лежит эстакада.
+    const hw = lane.hw;
+    const fromA = hw ? hw.a === A : true;
+    const hA = hw ? (fromA ? hw.hA : hw.hB) : L * 0.5;
+    const hB = hw ? (fromA ? hw.hB : hw.hA) : L * 0.5;
+    if (hw && d > hA && d < L - hB) {
+      sampleHighway(hw, d - hA, fromA, POSE);
+      car.x = POSE.x;
+      car.y = POSE.y;
+      car.angle = POSE.a;
+      car.scale = 1;
+      car.ringNode = -1;
+      car.inTunnel = false;
+      car.elevated = true;
+      return;
+    }
+    car.elevated = false;
     let node;
     let prev;
     let next;
     let a;
     let b;
     let s;
-    if (d < L * 0.5) {
-      node = route[e];
+    if (d <= hA) {
+      node = A;
       prev = e > 0 ? route[e - 1] : -1;
-      next = route[e + 1];
-      b = L * 0.5;
-      a = prev >= 0 ? r.edgeLength(prev, node) * 0.5 : 0;
+      next = B;
+      b = hA;
+      a = prev >= 0 ? r.halfLen(node, prev) : 0;
       s = a + d;
     } else {
-      node = route[e + 1];
-      prev = route[e];
+      node = B;
+      prev = A;
       next = e + 2 < route.length ? route[e + 2] : -1;
-      a = L * 0.5;
-      b = next >= 0 ? r.edgeLength(node, next) * 0.5 : 0;
-      s = d - a;
+      a = hB;
+      b = next >= 0 ? r.halfLen(node, next) : 0;
+      s = d - (L - hB);
     }
     const inD = prev >= 0 ? r.dirBetweenNodes(node, prev) : -1;
     const outD = next >= 0 ? r.dirBetweenNodes(node, next) : -1;
@@ -614,6 +636,12 @@ export class TrafficManager {
 
   revalidate() {
     const r = this.roads;
+    // Полосы шоссе: шоссе могло исчезнуть или появиться заново между теми же клетками.
+    for (const lane of this.lanes.values()) {
+      if (lane.from >= r.N || lane.to >= r.N || r.grid.dirBetween(lane.from, lane.to) >= 0) continue;
+      lane.hw = r.hwBetween(lane.from, lane.to);
+      if (lane.hw) lane.len = lane.hw.len;
+    }
     for (const car of this.cars) {
       if (car.removed) continue;
       if (car.lane) {

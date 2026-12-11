@@ -423,6 +423,7 @@ body.in-menu #game-ui { display: none; }
   transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
   color: var(--ink);
   touch-action: manipulation;
+  padding: 0;
 }
 .tool:hover { background: var(--card-2); }
 .tool:active { transform: scale(0.95); }
@@ -684,6 +685,7 @@ body.layout-compact #toolbar {
 }
 body.layout-compact .tool { flex: 1 1 0; width: auto; min-width: 0; height: 60px; border-radius: 14px; }
 body.layout-compact .tool-name { font-size: 10.5px; max-width: 100%; overflow: hidden; }
+body.layout-compact #toolbar.many .tool-name { font-size: 9.5px; letter-spacing: -0.3px; }
 body.layout-compact .tool-name .full { display: none; }
 body.layout-compact .tool-name .short { display: inline; }
 body.layout-compact .tool-count { top: 2px; right: 2px; min-width: 19px; height: 18px; line-height: 18px; font-size: 11px; padding: 0 4px; }

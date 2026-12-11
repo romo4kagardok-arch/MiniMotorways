@@ -56,6 +56,10 @@ export const SIM = {
   carsPerHouse: 2,
   destinationSlots: 4,
   maxSpan: 6,
+  /** Шоссе: длина между концами (в клетках) и множитель скорости на эстакаде. */
+  highwayMin: 3,
+  highwayMax: 14,
+  highwaySpeed: 1.8,
 
   stuckRemoveTime: 22,
   noRouteRemoveTime: 18,
@@ -122,7 +126,7 @@ export const TOOLS = [
   },
   {
     id: 'erase', short: 'Снос', name: 'Удаление', key: '2', resource: null, unlockWeek: 1,
-    hint: 'Проведите по дорогам, чтобы снести их — сегменты, мосты и тоннели вернутся. Касание светофора или кольца снимает только его.',
+    hint: 'Проведите по дорогам, чтобы снести их — сегменты, мосты и тоннели вернутся. Проведите по эстакаде — снесёте шоссе. Касание светофора или кольца снимает только его.',
   },
   {
     id: 'rebuild', short: 'Правка', name: 'Перестройка', key: '3', resource: null, unlockWeek: 1,
@@ -145,7 +149,11 @@ export const TOOLS = [
     hint: 'Коснитесь перекрёстка, чтобы построить кольцевую развязку: непрерывный поток и несколько машин одновременно.',
   },
   {
-    id: 'pan', short: 'Обзор', name: 'Обзор', key: '8', resource: null, unlockWeek: 1,
+    id: 'highway', short: 'Шоссе', name: 'Шоссе', key: '8', resource: 'highways', unlockWeek: 4,
+    hint: 'Скоростная эстакада: зажмите на суше или дороге и тяните к другой точке (3–14 клеток). Проходит над водой, горами и домами, съезды только на концах. Машины едут по ней почти вдвое быстрее.',
+  },
+  {
+    id: 'pan', short: 'Обзор', name: 'Обзор', key: '9', resource: null, unlockWeek: 1,
     hint: 'Перемещение карты одним пальцем или мышью — ничего не строится.',
   },
 ];
@@ -161,7 +169,7 @@ export const GOALS = [
   { trips: 340, reward: { roads: 8, bridges: 1 } },
   { trips: 460, reward: { roads: 10, signals: 1 } },
   { trips: 600, reward: { roads: 10, tunnels: 1 } },
-  { trips: 800, reward: { roads: 12 } },
+  { trips: 800, reward: { roads: 12, highways: 1 } },
 ];
 
 /** Варианты еженедельной награды. */
@@ -171,6 +179,7 @@ export const REWARD_OPTIONS = [
   { id: 'tunnels', title: '+1 тоннель', desc: 'Прямой путь сквозь горы.', give: { tunnels: 1 }, needs: 'mountain', weight: 2 },
   { id: 'signals', title: '+2 светофора', desc: 'Упорядочивают загруженные перекрёстки.', give: { signals: 2 }, needsTool: 'signal', weight: 2.2 },
   { id: 'roundabout', title: '+1 кольцо', desc: 'Непрерывный поток без остановок.', give: { roundabouts: 1 }, needsTool: 'roundabout', weight: 2 },
+  { id: 'highway', title: '+1 шоссе', desc: 'Скоростная эстакада над городом.', give: { highways: 1 }, needsTool: 'highway', weight: 1.6 },
   { id: 'mixed', title: '+8 дорог и мост', desc: 'Немного всего.', give: { roads: 8, bridges: 1 }, needs: 'water', weight: 1.2 },
 ];
 
@@ -180,6 +189,7 @@ export const RESOURCE_NAMES = {
   tunnels: ['тоннель', 'тоннеля', 'тоннелей'],
   signals: ['светофор', 'светофора', 'светофоров'],
   roundabouts: ['кольцо', 'кольца', 'колец'],
+  highways: ['шоссе', 'шоссе', 'шоссе'],
 };
 
 export const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];

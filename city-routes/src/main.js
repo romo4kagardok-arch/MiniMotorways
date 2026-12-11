@@ -258,7 +258,7 @@ class App {
     const cards = reward.options.map((id) => {
       const o = REWARD_OPTIONS.find((r) => r.id === id);
       if (!o) return '';
-      const ic = { roads: 'road', bridges: 'bridge', tunnels: 'tunnel', signals: 'signal', roundabout: 'roundabout', mixed: 'bridge' }[o.id] || 'star';
+      const ic = { roads: 'road', bridges: 'bridge', tunnels: 'tunnel', signals: 'signal', roundabout: 'roundabout', highway: 'highway', mixed: 'bridge' }[o.id] || 'star';
       return `<button class="reward-card" data-reward="${o.id}">${icon(ic)}<b>${o.title}</b><span>${o.desc}</span></button>`;
     }).join('');
     const pick = (id) => {

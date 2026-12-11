@@ -196,6 +196,7 @@ export class Progression {
           unlocked.push(t);
           if (t.id === 'signal') this.game.resources.add({ signals: 2 });
           if (t.id === 'roundabout') this.game.resources.add({ roundabouts: 1 });
+          if (t.id === 'highway') this.game.resources.add({ highways: 1 });
         }
       }
       this.pendingReward = { week: this.week, options: this.makeRewardOptions(), unlocked: unlocked.map((t) => t.id) };
@@ -341,6 +342,10 @@ export class Progression {
     if (out.roundabouts && !this.unlockedTools.has('roundabout')) {
       out.roads = (out.roads || 0) + out.roundabouts * 4;
       delete out.roundabouts;
+    }
+    if (out.highways && !this.unlockedTools.has('highway')) {
+      out.roads = (out.roads || 0) + out.highways * 6;
+      delete out.highways;
     }
     return out;
   }

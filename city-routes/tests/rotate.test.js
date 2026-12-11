@@ -119,13 +119,76 @@ ok(roads0 - g.resources.get('roads') === 2, `ожидалось 2 потраче
 ok(g.roads.tileCount === tiles0 + 2, 'неверное число клеток после поворота и строительства');
 checkHouseLinks(g);
 
-// 5. Дом с подключённой дорогой не поворачивается — сеть не разрывается.
-ok(!g.buildings.canRotate(h), 'подключённый дом считается поворотным');
-const dirBefore = h.doorDir;
+// 5. Подключённый дом тоже поворачивается: старый подъезд остаётся дорогой (сеть цела),
+//    новая клетка подъезда стоит сегмент. Сегменты сохраняются: запас + купленные клетки = const.
+const paidTiles = (gg) => { let n = 0; for (let i = 0; i < gg.roads.N; i++) if (gg.roads.kind[i] === KIND.ROAD && gg.roads.paid[i]) n++; return n; };
+const conserved = (gg) => gg.resources.get('roads') + paidTiles(gg);
+ok(g.buildings.canRotate(h), 'подключённый дом не поворачивается');
+const c5 = conserved(g);
+roads0 = g.resources.get('roads');
+drag(g, [houseXY, xy(g, other)]);
+ok(h.driveway === other && h.doorDir === ((r + 4) & 7), 'подключённый дом не повернулся');
+ok(g.roads.kind[side] === KIND.ROAD && g.roads.link[side] === -1 && !g.roads.locked[side], 'старый подключённый подъезд не стал обычной дорогой');
+ok(g.roads.hasEdge(side, corner) && g.roads.hasEdge(corner, origDriveway), 'поворот разорвал построенную дорогу');
+ok(roads0 - g.resources.get('roads') === 1 && g.roads.paid[other] === 1, 'новая клетка подъезда должна стоить 1 сегмент');
+ok(conserved(g) === c5, 'поворот подключённого дома нарушил баланс сегментов');
+checkHouseLinks(g);
+
+// 5b. Обратно — к уже готовой дороге: купленный подъезд убирается и возвращает сегмент.
+drag(g, [houseXY, xy(g, side)]);
+ok(h.driveway === side && g.roads.locked[side] && g.roads.link[side] === h.index, 'дом не подключился к готовой дороге');
+ok(!g.roads.kind[other], 'купленный пустой подъезд не убран');
+ok(g.resources.get('roads') === roads0 && conserved(g) === c5, 'сегмент за купленный подъезд не вернулся');
+checkHouseLinks(g);
+
+// 5c. Предпросмотр у подключённого дома тоже отменяется без следа.
 drag(g, [houseXY, xy(g, other)], { release: false });
-ok(!g.builder.rot, 'у подключённого дома появился поворот');
+ok(g.builder.rot && g.builder.rot.cost === 1 && !g.builder.rot.removeOld, 'неверный предпросмотр поворота подключённого дома');
 g.builder.cancel();
-ok(h.doorDir === dirBefore && h.driveway === side && g.roads.hasEdge(side, corner), 'подключённый дом изменился');
+ok(h.driveway === side && conserved(g) === c5, 'отмена изменила дом');
+
+// 5d. Без сегментов подключённый дом к пустой клетке не повернуть.
+const spare = g.resources.get('roads');
+g.resources.spend({ roads: spare });
+ui.notes.length = 0;
+drag(g, [houseXY, xy(g, other)]);
+ok(h.driveway === side && ui.notes.some((n) => n.key === 'noRoads'), 'поворот без сегментов прошёл или не объяснён');
+g.resources.add({ roads: spare });
+
+// 5e. Повороты подключённого дома посреди движения машин.
+function checkTraffic(gg) {
+  for (const car of gg.traffic.cars) {
+    if (car.removed) continue;
+    ok(Number.isFinite(car.x) && Number.isFinite(car.y), `машина ${car.id}: позиция NaN`);
+  }
+  for (const [, lane] of gg.traffic.lanes) {
+    for (let i = 1; i < lane.cars.length; i++) {
+      ok(lane.cars[i - 1].d >= lane.cars[i].d - 1e-6, 'нарушен порядок машин на полосе');
+      ok(lane.cars[i - 1].d - lane.cars[i].d >= 0.3, 'машины наложились');
+    }
+  }
+}
+{
+  const dest = g.buildings.destinations.find((d) => d.color === h.color);
+  ok(dest, 'нет здания цвета дома');
+  const path = g.planPath(h.driveway, dest.driveway);
+  ok(path && path.length > 1, 'не удалось проложить путь от дома к зданию');
+  drag(g, path.map((t) => xy(g, t)));
+  g.paused = false;
+  for (let i = 0; i < 60 * 40; i++) { if (g.waitingReward) g.chooseReward(ui.reward.options[0]); g.step(1 / 60); }
+  const c = conserved(g);
+  let carsSeen = 0;
+  for (let k = 0; k < 16 && !g.over; k++) {
+    const target = k % 2 ? side : other;
+    drag(g, [houseXY, xy(g, target)]);
+    for (let i = 0; i < 45; i++) { if (g.waitingReward) g.chooseReward(ui.reward.options[0]); g.step(1 / 60); }
+    carsSeen = Math.max(carsSeen, g.traffic.cars.length);
+    checkTraffic(g);
+    checkHouseLinks(g);
+  }
+  ok(conserved(g) === c || g.over, 'серия поворотов нарушила баланс сегментов');
+  ok(carsSeen > 0, 'во время поворотов не было машин — проверка движения ничего не проверила');
+}
 
 // 6. Машины ездят, связи согласованы, сохранение переносит поворот.
 for (let i = 0; i < 60 * 120; i++) {

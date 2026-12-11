@@ -31,6 +31,14 @@ function drawPath(g, path) {
   return g.builder.end();
 }
 
+/** Шоссе жестом от клетки a к клетке b. */
+function drawHighway(g, a, b) {
+  const w = g.map.w;
+  g.builder.begin('highway', (a % w) + 0.5, Math.floor(a / w) + 0.5);
+  g.builder.move((b % w) + 0.5, Math.floor(b / w) + 0.5);
+  return g.builder.end();
+}
+
 function connected(g, house) {
   // Есть ли маршрут от дома до любого здания его цвета.
   const tf = g.traffic;
@@ -52,6 +60,20 @@ function bot(g) {
       if (d.color !== h.color) continue;
       const p = g.planPath(h.driveway, d.driveway);
       if (p && (!best || p.length < best.length)) best = p;
+    }
+    // Нет пути по земле или он сильно петляет — соединяем шоссе, если оно есть в запасе.
+    if (!process.env.NO_HIGHWAYS && g.resources.get('highways') > 0 && g.progression.isToolUnlocked('highway')) {
+      const w = g.map.w;
+      const d = g.buildings.destinations.find((x) => {
+        if (x.color !== h.color) return false;
+        const L = Math.hypot((x.driveway % w) - (h.driveway % w), Math.floor(x.driveway / w) - Math.floor(h.driveway / w));
+        return (!best || best.length > L * 1.6 + 2) && g.builder.planHighway(h.driveway, x.driveway).ok;
+      });
+      if (d) {
+        drawHighway(g, h.driveway, d.driveway);
+        g.botHighways = (g.botHighways || 0) + 1;
+        continue;
+      }
     }
     if (best && best.length > 1) drawPath(g, best);
   }
@@ -92,6 +114,14 @@ function checkInvariants(g) {
       if (a.d - b.d < 0.3) throw new Error(`overlap on lane ${lane.key}: ${(a.d - b.d).toFixed(3)}`);
     }
   }
+  let bits = 0;
+  for (let i = 0; i < r.N; i++) {
+    const m = r.hwMask[i];
+    if (!m) continue;
+    if (r.kind[i] !== 1 || (r.conn[i] & m)) throw new Error(`bad highway ramp at ${i}`);
+    for (let d = 0; d < 8; d++) if ((m >> d) & 1) { bits++; if (!r.hwAt.get(i * 8 + d)) throw new Error(`ramp bit without highway at ${i}`); }
+  }
+  if (bits !== r.highways.size * 2) throw new Error('highway ramp count mismatch');
   const res = g.resources.values;
   for (const k in res) if (res[k] < 0 || !Number.isFinite(res[k])) throw new Error(`bad resource ${k}`);
 }
@@ -121,6 +151,7 @@ for (const mapId of maps) {
     const snap = JSON.parse(JSON.stringify(g.serialize()));
     const g2 = new Game({ mapId, difficulty, mode: 'play', ui, save: snap });
     if (g2.roads.tileCount !== g.roads.tileCount || g2.buildings.list.length !== g.buildings.list.length) throw new Error('restore mismatch');
+    if (g2.roads.highways.size !== g.roads.highways.size) throw new Error('restore highway mismatch');
     for (let i = 0; i < 600; i++) {
       if (g2.waitingReward) g2.chooseReward(g2.progression.pendingReward?.options[0]);
       g2.step(1 / 60);
@@ -131,6 +162,6 @@ for (const mapId of maps) {
     console.error(`[${mapId}] FAIL at t=${t.toFixed(1)}:`, err);
   }
   const s = g.summary();
-  console.log(`[${mapId}/${difficulty}] ${g.over ? 'GAME OVER' : 'alive'} t=${t.toFixed(0)}s week=${s.week} score=${s.score} trips=${s.trips} fast=${s.fastTrips} buildings=${s.buildings} roads=${s.roads} cars(max)=${maxCars} jamPeak=${(s.peakJam * 100).toFixed(0)}% vanished=${s.vanished} res=${JSON.stringify(g.resources.values)} (${Date.now() - t0} ms)`);
+  console.log(`[${mapId}/${difficulty}] ${g.over ? 'GAME OVER' : 'alive'} t=${t.toFixed(0)}s week=${s.week} score=${s.score} trips=${s.trips} fast=${s.fastTrips} buildings=${s.buildings} roads=${s.roads} highways=${g.roads.highways.size}/${g.botHighways || 0} cars(max)=${maxCars} jamPeak=${(s.peakJam * 100).toFixed(0)}% vanished=${s.vanished} res=${JSON.stringify(g.resources.values)} (${Date.now() - t0} ms)`);
 }
 if (failed) process.exit(1);

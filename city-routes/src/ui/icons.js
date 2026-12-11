@@ -11,6 +11,7 @@ export const ICONS = {
   tunnel: svg('<path d="M2 20l7-13 3 5 3-4 7 12z"/><path d="M9.5 20v-3a2.5 2.5 0 0 1 5 0v3" fill="currentColor"/>'),
   signal: svg('<rect x="8" y="2.5" width="8" height="15" rx="3"/><circle cx="12" cy="6.5" r="1.4" fill="currentColor"/><circle cx="12" cy="10" r="1.4" fill="currentColor"/><circle cx="12" cy="13.5" r="1.4" fill="currentColor"/><path d="M12 17.5V22"/>'),
   roundabout: svg('<circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>'),
+  highway: svg('<path d="M2 8.5c6 0 8 1.5 10 1.5s4-1.5 10-1.5" stroke-width="4.2"/><path d="M2 8.5c6 0 8 1.5 10 1.5s4-1.5 10-1.5" stroke="#fff" stroke-width="1" stroke-dasharray="1.6 2"/><path d="M6.5 12v8M17.5 12v8M12 12.5v7.5" stroke-width="2.2"/>'),
   pan: svg('<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>'),
   pause: svg('<rect x="6" y="4.5" width="4" height="15" rx="1.2" fill="currentColor" stroke="none"/><rect x="14" y="4.5" width="4" height="15" rx="1.2" fill="currentColor" stroke="none"/>'),
   play: svg('<path d="M7 4.5l12 7.5-12 7.5z" fill="currentColor" stroke="none"/>'),

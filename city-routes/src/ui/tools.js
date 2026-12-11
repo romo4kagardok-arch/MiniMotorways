@@ -35,6 +35,7 @@ export class Toolbar {
     this.buttons.clear();
     this.cache.clear();
     const tools = game.progression.availableTools();
+    this.root.classList.toggle('many', tools.length > 8);
     for (const t of tools) {
       const btn = document.createElement('button');
       btn.className = 'tool';

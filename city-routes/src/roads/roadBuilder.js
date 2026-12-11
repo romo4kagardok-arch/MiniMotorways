@@ -2,9 +2,10 @@
 // «Перестройка», «Мост», «Тоннель», «Светофор», «Кольцо».
 // Во время перетаскивания путь только проектируется (с проверкой правил и
 // бюджета), фиксация происходит при отпускании пальца/кнопки.
-import { TERRAIN, SIM, DIRS } from '../config.js';
+import { TERRAIN, SIM, DIRS, opposite } from '../config.js';
 import { KIND, emptyRefund } from './roadManager.js';
 import { dirFromDelta } from '../map/grid.js';
+import { highwayGeometry, distanceToHighway } from './highways.js';
 
 const REASONS = {
   area: 'Этот район ещё не открыт',
@@ -19,6 +20,13 @@ const REASONS = {
   noRoads: 'Закончились дорожные сегменты',
   start: 'Начните дорогу на суше',
   edge: 'Нельзя строить у самого края карты',
+  noHighway: 'Нет шоссе — их дают в недельной награде',
+  hwShort: `Шоссе должно быть не короче ${SIM.highwayMin} клеток`,
+  hwLong: `Шоссе слишком длинное (максимум ${SIM.highwayMax} клеток)`,
+  hwEnd: 'Концы шоссе ставятся на суше или на обычной дороге',
+  hwDir: 'У конца шоссе нет свободного направления для съезда',
+  hwSame: 'Эти точки уже соединены шоссе',
+  hwRamp: 'Здесь съезд шоссе — подключитесь к нему с другой стороны',
 };
 
 function newState() {
@@ -57,6 +65,9 @@ export class RoadBuilder {
     /** Дом, который можно повернуть этим жестом, и выбранный поворот (предпросмотр). */
     this.rotHouse = null;
     this.rot = null;
+    /** Шоссе: план (концы, направления, геометрия, причина отказа) и шоссе под сносом. */
+    this.hwPlan = null;
+    this.eraseHw = new Set();
   }
 
   get active() {
@@ -95,7 +106,11 @@ export class RoadBuilder {
     if (tool === 'erase') {
       this.mode = 'erase';
       this.curTile = tile;
-      this.addErase(tile);
+      this.addErase(tile, wx, wy);
+      return;
+    }
+    if (tool === 'highway') {
+      this.beginHighway(tile);
       return;
     }
     if (tool === 'signal' || tool === 'roundabout') {
@@ -112,7 +127,7 @@ export class RoadBuilder {
         const bld = this.game.buildings.list[b];
         tile = bld.driveway;
         this.startBuilding = b;
-        // Дом без подключённой дороги поворачивается подъездом туда, куда тянут.
+        // Дом поворачивается подъездом туда, куда тянут дорогу.
         if (tool === 'road' && this.game.buildings.canRotate(bld)) this.rotHouse = bld;
       }
       if (!this.validStart(tile)) return;
@@ -138,6 +153,10 @@ export class RoadBuilder {
       this.updateStraight(wx, wy);
       return;
     }
+    if (this.mode === 'highway') {
+      this.updateHighway(wx, wy);
+      return;
+    }
     if (this.mode === 'tap' || this.mode === 'select') return;
     // Мелкий шаг вдоль траектории указателя, чтобы не пропускать клетки.
     const steps = Math.max(1, Math.ceil(dist / 0.08));
@@ -151,13 +170,17 @@ export class RoadBuilder {
   samplePoint(px, py) {
     const tile = this.tileAt(px, py);
     if (tile < 0) return;
+    if (this.mode === 'erase' && tile === this.curTile) {
+      if (this.roads.highways.size) this.addErase(tile, px, py);
+      return;
+    }
     if (tile === this.curTile) {
       this.trackCorners(px, py, tile);
       return;
     }
     if (this.mode === 'erase') {
       this.curTile = tile;
-      this.addErase(tile);
+      this.addErase(tile, px, py);
       return;
     }
     if (this.mode === 'build') {
@@ -225,8 +248,16 @@ export class RoadBuilder {
     if (tile === h.driveway) {
       this.rot = null;
     } else {
-      if (this.game.buildings.rotationBlock(h, tile)) return false;
-      this.rot = { house: h, from: h.driveway, tile, dir: d, removeOld: !this.roads.paid[h.driveway] };
+      const buildings = this.game.buildings;
+      if (buildings.rotationBlock(h, tile)) return false;
+      const plan = buildings.rotationPlan(h, tile);
+      if (plan.cost > this.available('roads')) {
+        // Подъезд подключён и останется дорогой — новой клетке нужен сегмент.
+        this.toast('noRoads');
+        this.invalidTile = tile;
+        return true;
+      }
+      this.rot = { house: h, from: h.driveway, tile, dir: d, removeOld: plan.removeOld, cost: plan.cost };
     }
     this.path = [tile];
     this.replay();
@@ -244,8 +275,15 @@ export class RoadBuilder {
     if (!r || this.mode !== 'build') return false;
     const buildings = this.game.buildings;
     if (buildings.rotationBlock(r.house, r.tile)) return false;
+    const res = this.game.resources;
+    const plan = buildings.rotationPlan(r.house, r.tile);
+    if (plan.cost > res.get('roads')) return false;
     buildings.rotate(r.house, r.tile);
-    this.game.resources.add(this.roads.commit({ type: 'rotate', tiles: [r.from, r.tile] }));
+    res.spend({ roads: plan.cost });
+    res.add({ roads: plan.refund });
+    res.add(this.roads.commit({ type: 'rotate', tiles: [r.from, r.tile] }));
+    // Подъезд теперь настоящая дорога: пересчитываем расход остального пути.
+    this.replay();
     this.game.onHouseRotated(r.house);
     return true;
   }
@@ -276,6 +314,7 @@ export class RoadBuilder {
         if (rotated && !result) result = { placed: 0, rotated: true };
       }
       else if (mode === 'erase') result = this.commitErase();
+      else if (mode === 'highway') result = this.commitHighway();
       else if (mode === 'tap') result = this.commitSpecial(this.tool, this.startTile);
     } catch (err) {
       console.error('Ошибка при строительстве', err);
@@ -338,8 +377,9 @@ export class RoadBuilder {
 
   applyStart(tile) {
     this.st.set.add(tile);
-    // Новый подъезд повёрнутого дома бесплатный, как и прежний.
-    if (!this.isRoadV(tile) && !(this.rot && tile === this.rot.tile)) this.st.used.roads++;
+    // Новый подъезд повёрнутого дома стоит столько, сколько скажет план поворота.
+    if (this.rot && tile === this.rot.tile) this.st.used.roads += this.isRoadV(tile) ? 0 : this.rot.cost;
+    else if (!this.isRoadV(tile)) this.st.used.roads++;
   }
 
   /** Проверка шага p -> t. Возвращает код причины отказа или null. */
@@ -353,6 +393,7 @@ export class RoadBuilder {
     const d = this.grid.dirBetween(p, t);
     if (d < 0) return 'gap';
     if (map.building[t] >= 0) return 'building';
+    if (((roads.hwMask[p] >> d) & 1) || ((roads.hwMask[t] >> opposite(d)) & 1)) return 'hwRamp';
     const ter = map.terrain[t];
     if (ter === TERRAIN.RESERVE) return 'reserve';
     const roadT = this.isRoadV(t);
@@ -542,8 +583,22 @@ export class RoadBuilder {
     return { placed };
   }
 
-  addErase(tile) {
+  addErase(tile, px, py) {
     const roads = this.roads;
+    if ((!roads.kind[tile] || roads.locked[tile]) && px !== undefined && roads.highways.size) {
+      // Над эстакадой без дороги внизу — сносим шоссе, на которое указывают.
+      let best = null;
+      let bestD = 0.32;
+      for (const h of roads.highways.values()) {
+        const dd = distanceToHighway(h, px, py);
+        if (dd < bestD) {
+          bestD = dd;
+          best = h;
+        }
+      }
+      if (best) this.eraseHw.add(best.id);
+      return;
+    }
     if (!roads.kind[tile] || roads.locked[tile]) return;
     const sp = roads.spanOf(tile);
     if (sp) for (const t of sp.tiles) this.eraseSet.add(t);
@@ -554,21 +609,148 @@ export class RoadBuilder {
     const roads = this.roads;
     const refund = emptyRefund();
     const tiles = [...this.eraseSet];
-    if (!tiles.length) {
+    const hws = [...this.eraseHw].map((id) => roads.highways.get(id)).filter(Boolean);
+    if (!tiles.length && !hws.length) {
       const t = this.startTile;
       if (t >= 0 && roads.locked[t]) this.game.notify('Подъезд к зданию удалить нельзя', 'info', 'locked');
       return null;
     }
-    if (!this.moved && tiles.length === 1 && roads.special.has(tiles[0])) {
+    if (!this.moved && tiles.length === 1 && !hws.length && roads.special.has(tiles[0])) {
       roads.removeSpecial(tiles[0], refund);
     } else {
+      for (const h of hws) roads.removeHighway(h, refund);
       for (const t of tiles) if (roads.kind[t]) roads.removeTile(t, refund);
     }
     const r2 = roads.commit({ type: 'erase', tiles });
     for (const k in r2) refund[k] += r2[k];
     this.game.resources.add(refund);
-    this.game.onErased({ count: tiles.length, refund, tiles });
+    this.game.onErased({ count: tiles.length + hws.length, refund, tiles });
     return refund;
+  }
+
+  // --- Шоссе ----------------------------------------------------------------------
+
+  /** Причина, по которой клетка не годится в конец шоссе, или null. */
+  hwEndBlock(t) {
+    const map = this.map;
+    const roads = this.roads;
+    const x = t % map.w;
+    const y = (t / map.w) | 0;
+    if (x < 1 || y < 1 || x >= map.w - 1 || y >= map.h - 1) return 'edge';
+    if (roads.kind[t]) return roads.kind[t] === KIND.ROAD ? null : 'hwEnd';
+    if (!map.inActive(x, y)) return 'area';
+    if (map.building[t] >= 0) return 'building';
+    if (map.terrain[t] === TERRAIN.RESERVE) return 'reserve';
+    if (map.terrain[t] !== TERRAIN.LAND) return 'hwEnd';
+    return null;
+  }
+
+  /** Свободное направление съезда у клетки t, ближайшее к вектору (vx, vy), или -1. */
+  pickHwDir(t, vx, vy) {
+    const roads = this.roads;
+    const ang = Math.atan2(vy, vx);
+    const cand = [];
+    for (let d = 0; d < 8; d++) {
+      let diff = Math.abs(Math.atan2(DIRS[d][1], DIRS[d][0]) - ang);
+      if (diff > Math.PI) diff = Math.PI * 2 - diff;
+      if (diff <= (70 * Math.PI) / 180) cand.push([diff, d]);
+    }
+    cand.sort((p, q) => p[0] - q[0]);
+    for (const [, d] of cand) {
+      if (roads.dirTaken(t, d)) continue;
+      if (d & 1) {
+        // Диагональный съезд не должен пересекать диагональную дорогу на углу.
+        const [c1, c2] = roads.crossingPair(t, d);
+        const dc = dirFromDelta(-DIRS[d][0], DIRS[d][1]);
+        if (roads.hasConn(c1, dc) || ((roads.hwMask[c1] >> dc) & 1) || ((roads.hwMask[c2] >> opposite(dc)) & 1)) continue;
+      }
+      return d;
+    }
+    return -1;
+  }
+
+  nearestDir(vx, vy) {
+    const ang = Math.atan2(vy, vx);
+    return (Math.round(ang / (Math.PI / 4)) + 8) & 7;
+  }
+
+  beginHighway(tile) {
+    const b = this.map.building[tile];
+    if (b >= 0) tile = this.game.buildings.list[b].driveway;
+    const reason = this.hwEndBlock(tile);
+    if (reason) {
+      this.toast(reason);
+      return;
+    }
+    if (this.available('highways') < 1) {
+      this.toast('noHighway');
+      return;
+    }
+    this.mode = 'highway';
+    this.path = [tile];
+    this.curTile = tile;
+    this.hwPlan = null;
+    this.game.emitBuildTick(0);
+  }
+
+  /** План шоссе a -> b: направления съездов, стоимость, геометрия и причина отказа. */
+  planHighway(a, b) {
+    const roads = this.roads;
+    const w = this.map.w;
+    const ax = a % w;
+    const ay = (a / w) | 0;
+    const bx = b % w;
+    const by = (b / w) | 0;
+    const dist = Math.hypot(bx - ax, by - ay);
+    let reason = dist < SIM.highwayMin ? 'hwShort' : dist > SIM.highwayMax ? 'hwLong' : this.hwEndBlock(b);
+    if (!reason && roads.hwBetween(a, b)) reason = 'hwSame';
+    const da = this.pickHwDir(a, bx - ax, by - ay);
+    const db = this.pickHwDir(b, ax - bx, ay - by);
+    if (!reason && (da < 0 || db < 0)) reason = 'hwDir';
+    const cost = (roads.kind[a] ? 0 : 1) + (roads.kind[b] ? 0 : 1);
+    if (!reason && this.available('highways') < 1) reason = 'noHighway';
+    if (!reason && this.available('roads') < cost) reason = 'noRoads';
+    const pa = da >= 0 ? da : this.nearestDir(bx - ax, by - ay);
+    const pb = db >= 0 ? db : this.nearestDir(ax - bx, ay - by);
+    return { a, b, da, db, cost, reason, ok: !reason, geo: highwayGeometry(w, a, b, pa, pb), pa, pb };
+  }
+
+  updateHighway(wx, wy) {
+    let t = this.tileAt(wx, wy);
+    if (t < 0) return;
+    const bi = this.map.building[t];
+    if (bi >= 0) t = this.game.buildings.list[bi].driveway;
+    if (t === this.path[0]) {
+      this.hwPlan = null;
+      return;
+    }
+    if (this.hwPlan && this.hwPlan.b === t) return;
+    this.hwPlan = this.planHighway(this.path[0], t);
+    this.curTile = t;
+    this.game.emitBuildTick(this.hwPlan.ok ? 2 : 0);
+  }
+
+  commitHighway() {
+    const plan = this.hwPlan;
+    if (!plan) {
+      this.game.notify('Протяните шоссе от этой точки к другой — от 3 до 14 клеток', 'info', 'hwHint');
+      return null;
+    }
+    if (!plan.ok) {
+      this.toast(plan.reason);
+      return null;
+    }
+    const roads = this.roads;
+    const ownA = !roads.kind[plan.a];
+    const ownB = !roads.kind[plan.b];
+    if (ownA) roads.placeTile(plan.a, KIND.ROAD, { paid: true });
+    if (ownB) roads.placeTile(plan.b, KIND.ROAD, { paid: true, delay: 0.12 });
+    const hw = roads.addHighway(plan.a, plan.b, plan.da, plan.db, ownA, ownB);
+    const res = this.game.resources;
+    res.spend({ highways: 1, roads: plan.cost });
+    res.add(roads.commit({ type: 'highway', tiles: [plan.a, plan.b] }));
+    this.game.onHighwayBuilt(hw, plan.cost);
+    return { highway: hw.id, placed: plan.cost };
   }
 
   commitSpecial(type, tile) {
@@ -654,7 +836,7 @@ export class RoadBuilder {
 
   computeChain(t) {
     const roads = this.roads;
-    const isMember = (i) => roads.kind[i] && !roads.locked[i] && roads.link[i] < 0 && !roads.special.has(i) && roads.roadDegree(i) <= 2;
+    const isMember = (i) => roads.kind[i] && !roads.locked[i] && roads.link[i] < 0 && !roads.special.has(i) && !roads.hwMask[i] && roads.roadDegree(i) <= 2;
     if (!isMember(t)) return null;
     const members = new Set([t]);
     const anchors = [];

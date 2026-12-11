@@ -1,6 +1,6 @@
 // Здания: жилые дома (источники машин) и объекты назначения (источники заказов).
 // BuildingManager отвечает за размещение без наложений и с гарантированным подъездом.
-import { DIRS, SIM, TERRAIN, ORTHO_DIRS } from '../config.js';
+import { DIRS, SIM, TERRAIN, ORTHO_DIRS, opposite } from '../config.js';
 import { KIND } from '../roads/roadManager.js';
 
 export class Building {
@@ -121,6 +121,7 @@ export class BuildingManager {
     const dw = dwy * w + dwx;
     if (!map.spawnable[dw] || map.building[dw] >= 0 || !map.inActive(dwx, dwy)) return null;
     if (roads.kind[dw] && (roads.kind[dw] !== KIND.ROAD || roads.link[dw] >= 0)) return null;
+    if ((roads.hwMask[dw] >> opposite(doorDir)) & 1) return null;
 
     const inFootprint = (tx, ty) => tx >= x && ty >= y && tx < x + size && ty < y + size;
 
@@ -154,12 +155,9 @@ export class BuildingManager {
     };
   }
 
-  /**
-   * Дом можно поворачивать, пока к его подъезду не подведена дорога, —
-   * так поворот никогда не разрывает уже построенную сеть.
-   */
+  /** Поворачивать подъезд можно у любого дома (у больших зданий въезд неподвижен). */
   canRotate(b) {
-    return !!b && b.kind === 'house' && !this.roads.conn[b.driveway];
+    return !!b && b.kind === 'house';
   }
 
   /** Можно ли повернуть дом подъездом к соседней клетке tile: null или код причины. */
@@ -167,7 +165,7 @@ export class BuildingManager {
     const map = this.map;
     const roads = this.roads;
     const w = map.w;
-    if (!this.canRotate(b)) return b && b.kind === 'house' ? 'connected' : 'kind';
+    if (!this.canRotate(b)) return 'kind';
     if (tile === b.driveway) return 'same';
     const d = map.grid.dirBetween(b.doorTile, tile);
     if (d < 0 || (d & 1)) return 'dir';
@@ -179,23 +177,45 @@ export class BuildingManager {
     if (map.terrain[tile] !== TERRAIN.LAND) return 'terrain';
     const k = roads.kind[tile];
     if (k && (k !== KIND.ROAD || roads.link[tile] >= 0 || roads.span[tile] >= 0)) return 'road';
+    if ((roads.hwMask[tile] >> opposite(d)) & 1) return 'road';
     return null;
   }
 
   /**
+   * Что произойдёт при повороте дома к клетке tile.
+   * Сегменты сохраняются: у дома всегда ровно одна «своя» клетка подъезда.
+   *  - старый подъезд без дорог убирается, а его статус (бесплатный/купленный)
+   *    переходит к новому; если новый подъезд — уже готовая дорога, купленный
+   *    старый подъезд возвращает сегмент;
+   *  - старый подъезд с дорогами остаётся обычной дорогой (сеть не рвётся),
+   *    а новая клетка подъезда стоит один сегмент.
+   */
+  rotationPlan(b, tile) {
+    const roads = this.roads;
+    const old = b.driveway;
+    const empty = !roads.kind[tile];
+    if (!roads.conn[old] && !roads.hwMask[old]) {
+      return { removeOld: true, cost: 0, refund: !empty && roads.paid[old] ? 1 : 0, newPaid: empty && roads.paid[old] === 1 };
+    }
+    return { removeOld: false, cost: empty ? 1 : 0, refund: 0, newPaid: empty };
+  }
+
+  /**
    * Поворачивает дом подъездом к клетке tile (проверка — rotationBlock).
-   * Старый подъезд убирается, если это бесплатная клетка самого дома;
-   * купленная игроком дорога остаётся обычной дорогой.
+   * Возвращает план поворота: сколько сегментов списать (cost) и вернуть (refund).
    */
   rotate(b, tile) {
     const roads = this.roads;
+    const plan = this.rotationPlan(b, tile);
     const old = b.driveway;
     roads.link[old] = -1;
     roads.locked[old] = 0;
-    if (!roads.conn[old] && !roads.paid[old]) roads.removeTile(old);
+    if (plan.removeOld) roads.removeTile(old);
     b.driveway = tile;
     b.doorDir = this.map.grid.dirBetween(b.doorTile, tile);
     roads.attachBuilding(b);
+    if (plan.newPaid) roads.paid[tile] = 1;
+    return plan;
   }
 
   add(kind, color, place, time) {

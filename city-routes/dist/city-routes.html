@@ -437,6 +437,7 @@ body.in-menu #game-ui { display: none; }
   transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
   color: var(--ink);
   touch-action: manipulation;
+  padding: 0;
 }
 .tool:hover { background: var(--card-2); }
 .tool:active { transform: scale(0.95); }
@@ -698,6 +699,7 @@ body.layout-compact #toolbar {
 }
 body.layout-compact .tool { flex: 1 1 0; width: auto; min-width: 0; height: 60px; border-radius: 14px; }
 body.layout-compact .tool-name { font-size: 10.5px; max-width: 100%; overflow: hidden; }
+body.layout-compact #toolbar.many .tool-name { font-size: 9.5px; letter-spacing: -0.3px; }
 body.layout-compact .tool-name .full { display: none; }
 body.layout-compact .tool-name .short { display: inline; }
 body.layout-compact .tool-count { top: 2px; right: 2px; min-width: 19px; height: 18px; line-height: 18px; font-size: 11px; padding: 0 4px; }
@@ -891,6 +893,10 @@ const SIM = {
   carsPerHouse: 2,
   destinationSlots: 4,
   maxSpan: 6,
+  /** Шоссе: длина между концами (в клетках) и множитель скорости на эстакаде. */
+  highwayMin: 3,
+  highwayMax: 14,
+  highwaySpeed: 1.8,
 
   stuckRemoveTime: 22,
   noRouteRemoveTime: 18,
@@ -957,7 +963,7 @@ const TOOLS = [
   },
   {
     id: 'erase', short: 'Снос', name: 'Удаление', key: '2', resource: null, unlockWeek: 1,
-    hint: 'Проведите по дорогам, чтобы снести их — сегменты, мосты и тоннели вернутся. Касание светофора или кольца снимает только его.',
+    hint: 'Проведите по дорогам, чтобы снести их — сегменты, мосты и тоннели вернутся. Проведите по эстакаде — снесёте шоссе. Касание светофора или кольца снимает только его.',
   },
   {
     id: 'rebuild', short: 'Правка', name: 'Перестройка', key: '3', resource: null, unlockWeek: 1,
@@ -980,7 +986,11 @@ const TOOLS = [
     hint: 'Коснитесь перекрёстка, чтобы построить кольцевую развязку: непрерывный поток и несколько машин одновременно.',
   },
   {
-    id: 'pan', short: 'Обзор', name: 'Обзор', key: '8', resource: null, unlockWeek: 1,
+    id: 'highway', short: 'Шоссе', name: 'Шоссе', key: '8', resource: 'highways', unlockWeek: 4,
+    hint: 'Скоростная эстакада: зажмите на суше или дороге и тяните к другой точке (3–14 клеток). Проходит над водой, горами и домами, съезды только на концах. Машины едут по ней почти вдвое быстрее.',
+  },
+  {
+    id: 'pan', short: 'Обзор', name: 'Обзор', key: '9', resource: null, unlockWeek: 1,
     hint: 'Перемещение карты одним пальцем или мышью — ничего не строится.',
   },
 ];
@@ -996,7 +1006,7 @@ const GOALS = [
   { trips: 340, reward: { roads: 8, bridges: 1 } },
   { trips: 460, reward: { roads: 10, signals: 1 } },
   { trips: 600, reward: { roads: 10, tunnels: 1 } },
-  { trips: 800, reward: { roads: 12 } },
+  { trips: 800, reward: { roads: 12, highways: 1 } },
 ];
 
 /** Варианты еженедельной награды. */
@@ -1006,6 +1016,7 @@ const REWARD_OPTIONS = [
   { id: 'tunnels', title: '+1 тоннель', desc: 'Прямой путь сквозь горы.', give: { tunnels: 1 }, needs: 'mountain', weight: 2 },
   { id: 'signals', title: '+2 светофора', desc: 'Упорядочивают загруженные перекрёстки.', give: { signals: 2 }, needsTool: 'signal', weight: 2.2 },
   { id: 'roundabout', title: '+1 кольцо', desc: 'Непрерывный поток без остановок.', give: { roundabouts: 1 }, needsTool: 'roundabout', weight: 2 },
+  { id: 'highway', title: '+1 шоссе', desc: 'Скоростная эстакада над городом.', give: { highways: 1 }, needsTool: 'highway', weight: 1.6 },
   { id: 'mixed', title: '+8 дорог и мост', desc: 'Немного всего.', give: { roads: 8, bridges: 1 }, needs: 'water', weight: 1.2 },
 ];
 
@@ -1015,6 +1026,7 @@ const RESOURCE_NAMES = {
   tunnels: ['тоннель', 'тоннеля', 'тоннелей'],
   signals: ['светофор', 'светофора', 'светофоров'],
   roundabouts: ['кольцо', 'кольца', 'колец'],
+  highways: ['шоссе', 'шоссе', 'шоссе'],
 };
 
 const DAY_NAMES = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
@@ -1876,8 +1888,126 @@ class Emitter {
 return { Emitter };
 })();
 
-// ==== src/utils/codec.js ====
+// ==== src/roads/highways.js ====
 __mod[8] = (function () {
+const { DIRS, DIR_LEN, DIR_UNIT, SIM } = __mod[0];
+// Геометрия шоссе (эстакад). Шоссе соединяет две клетки дорожной сети:
+// у каждого конца — короткий наземный съезд длиной в полклетки по направлению
+// выезда, между съездами — приподнятая кривая Безье, которая проходит над
+// водой, горами, домами и обычными дорогами. Все размеры — в клетках.
+
+
+const SAMPLES = 40;
+
+/**
+ * Строит геометрию шоссе между клетками a и b (ширина карты w),
+ * выезжающего из a в направлении da и из b в направлении db.
+ */
+function highwayGeometry(w, a, b, da, db) {
+  const ax = (a % w) + 0.5;
+  const ay = ((a / w) | 0) + 0.5;
+  const bx = (b % w) + 0.5;
+  const by = ((b / w) | 0) + 0.5;
+  const p0x = ax + DIRS[da][0] * 0.5;
+  const p0y = ay + DIRS[da][1] * 0.5;
+  const p3x = bx + DIRS[db][0] * 0.5;
+  const p3y = by + DIRS[db][1] * 0.5;
+  const k = Math.hypot(p3x - p0x, p3y - p0y) * 0.38;
+  const p1x = p0x + DIR_UNIT[da][0] * k;
+  const p1y = p0y + DIR_UNIT[da][1] * k;
+  const p2x = p3x + DIR_UNIT[db][0] * k;
+  const p2y = p3y + DIR_UNIT[db][1] * k;
+  const pts = new Float32Array((SAMPLES + 1) * 2);
+  const cum = new Float32Array(SAMPLES + 1);
+  let len = 0;
+  let px = p0x;
+  let py = p0y;
+  for (let i = 0; i <= SAMPLES; i++) {
+    const t = i / SAMPLES;
+    const it = 1 - t;
+    const c0 = it * it * it;
+    const c1 = 3 * it * it * t;
+    const c2 = 3 * it * t * t;
+    const c3 = t * t * t;
+    const x = c0 * p0x + c1 * p1x + c2 * p2x + c3 * p3x;
+    const y = c0 * p0y + c1 * p1y + c2 * p2y + c3 * p3y;
+    if (i > 0) len += Math.hypot(x - px, y - py);
+    pts[i * 2] = x;
+    pts[i * 2 + 1] = y;
+    cum[i] = len;
+    px = x;
+    py = y;
+  }
+  const hA = DIR_LEN[da] * 0.5;
+  const hB = DIR_LEN[db] * 0.5;
+  return {
+    ctrl: [p0x, p0y, p1x, p1y, p2x, p2y, p3x, p3y],
+    pts, cum, curveLen: len, hA, hB,
+    /** Полная длина ребра графа: съезд + эстакада + съезд. */
+    len: hA + len + hB,
+  };
+}
+
+/**
+ * Поза машины на эстакаде: s — пройденное расстояние по кривой от начала
+ * (fromA = true — едем от конца a к b). Учитывает смещение к своей полосе.
+ */
+function sampleHighway(hw, s, fromA, out) {
+  const { cum, pts, curveLen } = hw;
+  const n = cum.length - 1;
+  let t = fromA ? s : curveLen - s;
+  t = t < 0 ? 0 : t > curveLen ? curveLen : t;
+  let lo = 0;
+  let hi = n;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (cum[mid] <= t) lo = mid;
+    else hi = mid;
+  }
+  const seg = cum[hi] - cum[lo] || 1;
+  const f = (t - cum[lo]) / seg;
+  const x0 = pts[lo * 2];
+  const y0 = pts[lo * 2 + 1];
+  const x1 = pts[hi * 2];
+  const y1 = pts[hi * 2 + 1];
+  let hx = x1 - x0;
+  let hy = y1 - y0;
+  const l = Math.hypot(hx, hy) || 1;
+  hx /= l;
+  hy /= l;
+  if (!fromA) {
+    hx = -hx;
+    hy = -hy;
+  }
+  const lane = SIM.laneOffset;
+  out.x = x0 + (x1 - x0) * f - hy * lane;
+  out.y = y0 + (y1 - y0) * f + hx * lane;
+  out.a = Math.atan2(hy, hx);
+  return out;
+}
+
+/** Расстояние от точки (в клетках) до осевой линии шоссе. */
+function distanceToHighway(hw, x, y) {
+  const { pts } = hw;
+  let best = Infinity;
+  for (let i = 0; i + 3 < pts.length; i += 2) {
+    const ax = pts[i];
+    const ay = pts[i + 1];
+    const dx = pts[i + 2] - ax;
+    const dy = pts[i + 3] - ay;
+    const l2 = dx * dx + dy * dy || 1;
+    let u = ((x - ax) * dx + (y - ay) * dy) / l2;
+    u = u < 0 ? 0 : u > 1 ? 1 : u;
+    const d = Math.hypot(x - (ax + dx * u), y - (ay + dy * u));
+    if (d < best) best = d;
+  }
+  return best;
+}
+return { highwayGeometry, sampleHighway, distanceToHighway };
+})();
+
+// ==== src/utils/codec.js ====
+__mod[9] = (function () {
 
 // Кодирование типизированных массивов в base64 для сохранений.
 
@@ -1903,17 +2033,19 @@ return { bytesToBase64, base64ToBytes };
 })();
 
 // ==== src/roads/roadManager.js ====
-__mod[9] = (function () {
-const { DIRS, DIR_LEN, MAX_BUILDINGS, TERRAIN, opposite } = __mod[0];
+__mod[10] = (function () {
+const { DIRS, DIR_LEN, MAX_BUILDINGS, SIM, TERRAIN, opposite } = __mod[0];
 const { Emitter } = __mod[7];
+const { highwayGeometry } = __mod[8];
 const { dirFromDelta } = __mod[1];
-const { bytesToBase64, base64ToBytes } = __mod[8];
+const { bytesToBase64, base64ToBytes } = __mod[9];
 // Дорожная сеть — граф с явными соединениями между соседними клетками
 // (8 направлений). Две параллельные дороги не сливаются сами по себе:
 // соединение появляется только там, где игрок провёл дорогу.
 //
 // Узлы графа: клетки 0..N-1 и виртуальные узлы зданий N + индекс здания.
 // Здание соединено ровно с одной клеткой — своим подъездом (driveway).
+
 
 
 
@@ -1929,7 +2061,7 @@ for (let i = 0; i < 256; i++) {
 }
 
 function emptyRefund() {
-  return { roads: 0, bridges: 0, tunnels: 0, signals: 0, roundabouts: 0 };
+  return { roads: 0, bridges: 0, tunnels: 0, signals: 0, roundabouts: 0, highways: 0 };
 }
 
 class RoadManager {
@@ -1951,6 +2083,14 @@ class RoadManager {
     this.nextSpanId = 1;
     /** Особые перекрёстки: клетка -> 'signal' | 'roundabout'. */
     this.special = new Map();
+    /**
+     * Шоссе: ребро между двумя удалёнными клетками. hwMask — направления выезда
+     * на шоссе у клетки (заняты как подходы перекрёстка), hwAt: клетка*8+dir -> шоссе.
+     */
+    this.hwMask = new Uint8Array(n);
+    this.highways = new Map();
+    this.hwAt = new Map();
+    this.nextHwId = 1;
     /** Индекс здания -> { driveway, door, dir (от подъезда к двери) }. */
     this.buildingNodes = [];
     this.nodeX = new Float32Array(this.nodeCap);
@@ -1981,9 +2121,67 @@ class RoadManager {
     return POPCOUNT[this.conn[i]];
   }
 
-  /** Степень узла с учётом подключённого здания. */
+  /** Степень узла с учётом подключённого здания и шоссе. */
   degree(i) {
-    return POPCOUNT[this.conn[i]] + (this.link[i] >= 0 ? 1 : 0);
+    return POPCOUNT[this.conn[i] | this.hwMask[i]] + (this.link[i] >= 0 ? 1 : 0);
+  }
+
+  // --- Шоссе -----------------------------------------------------------------
+
+  /** Шоссе между клетками a и b или null. */
+  hwBetween(a, b) {
+    if (a >= this.N || b >= this.N) return null;
+    const m = this.hwMask[a];
+    if (!m) return null;
+    for (let d = 0; d < 8; d++) {
+      if (!((m >> d) & 1)) continue;
+      const h = this.hwAt.get(a * 8 + d);
+      if (h && (h.a === a ? h.b : h.a) === b) return h;
+    }
+    return null;
+  }
+
+  hwOther(h, node) {
+    return node === h.a ? h.b : h.a;
+  }
+
+  hwDirAt(h, node) {
+    return node === h.a ? h.da : h.db;
+  }
+
+  /** Направление d у клетки занято дорогой, шоссе или подъездом здания. */
+  dirTaken(i, d) {
+    if (((this.conn[i] | this.hwMask[i]) >> d) & 1) return true;
+    const l = this.link[i];
+    return l >= 0 && this.buildingNodes[l] && this.buildingNodes[l].dir === d;
+  }
+
+  addHighway(a, b, da, db, ownA = false, ownB = false) {
+    const geo = highwayGeometry(this.w, a, b, da, db);
+    const h = { id: this.nextHwId++, a, b, da, db, ownA, ownB, ...geo };
+    this.highways.set(h.id, h);
+    this.hwAt.set(a * 8 + da, h);
+    this.hwAt.set(b * 8 + db, h);
+    this.hwMask[a] |= 1 << da;
+    this.hwMask[b] |= 1 << db;
+    return h;
+  }
+
+  /** Убирает шоссе (+1 шоссе в возврат) и оставшиеся без связей собственные съезды. */
+  removeHighway(h, refund = emptyRefund()) {
+    if (!this.highways.has(h.id)) return refund;
+    this.highways.delete(h.id);
+    this.hwAt.delete(h.a * 8 + h.da);
+    this.hwAt.delete(h.b * 8 + h.db);
+    this.hwMask[h.a] &= ~(1 << h.da);
+    this.hwMask[h.b] &= ~(1 << h.db);
+    refund.highways++;
+    for (const [t, own] of [[h.a, h.ownA], [h.b, h.ownB]]) {
+      if (own && this.kind[t] && !this.conn[t] && !this.hwMask[t] && this.link[t] < 0 && !this.locked[t]) {
+        this._clearTile(t, refund);
+      }
+    }
+    return refund;
   }
 
   isBuildingNode(node) {
@@ -1994,7 +2192,8 @@ class RoadManager {
     const N = this.N;
     if (a < N && b < N) {
       const d = this.grid.dirBetween(a, b);
-      return d >= 0 && this.hasConn(a, d);
+      if (d >= 0) return this.hasConn(a, d);
+      return this.hwBetween(a, b) !== null;
     }
     if (a >= N && b < N) return this.link[b] === a - N;
     if (b >= N && a < N) return this.link[a] === b - N;
@@ -2003,7 +2202,12 @@ class RoadManager {
 
   dirBetweenNodes(a, b) {
     const N = this.N;
-    if (a < N && b < N) return this.grid.dirBetween(a, b);
+    if (a < N && b < N) {
+      const d = this.grid.dirBetween(a, b);
+      if (d >= 0) return d;
+      const h = this.hwBetween(a, b);
+      return h ? this.hwDirAt(h, a) : -1;
+    }
     if (a < N && b >= N) {
       const bn = this.buildingNodes[b - N];
       return bn ? bn.dir : -1;
@@ -2018,9 +2222,26 @@ class RoadManager {
   edgeLength(a, b) {
     if (a < this.N && b < this.N) {
       const d = this.grid.dirBetween(a, b);
-      return d >= 0 ? DIR_LEN[d] : 1;
+      if (d >= 0) return DIR_LEN[d];
+      const h = this.hwBetween(a, b);
+      return h ? h.len : 1;
     }
     return 1;
+  }
+
+  /** Длина ребра «во времени»: по шоссе едут быстрее. */
+  edgeTravelLength(a, b) {
+    const h = a < this.N && b < this.N && this.grid.dirBetween(a, b) < 0 ? this.hwBetween(a, b) : null;
+    return h ? h.len / SIM.highwaySpeed : this.edgeLength(a, b);
+  }
+
+  /** Половина ребра a-b, примыкающая к узлу a (для поз машин у перекрёстка). */
+  halfLen(a, b) {
+    if (a >= this.N || b >= this.N) return 0.5;
+    const d = this.grid.dirBetween(a, b);
+    if (d >= 0) return DIR_LEN[d] * 0.5;
+    const h = this.hwBetween(a, b);
+    return h ? DIR_LEN[this.hwDirAt(h, a)] * 0.5 : 0.5;
   }
 
   /** Обход соседей узла: fn(neighbor, dir, length). */
@@ -2040,13 +2261,22 @@ class RoadManager {
     }
     const l = this.link[node];
     if (l >= 0) fn(N + l, this.buildingNodes[l].dir, 1);
+    const m = this.hwMask[node];
+    if (m) {
+      for (let d = 0; d < 8; d++) {
+        if (!((m >> d) & 1)) continue;
+        const h = this.hwAt.get(node * 8 + d);
+        if (h) fn(this.hwOther(h, node), d, h.len);
+      }
+    }
   }
 
   /** Направления всех подходов к узлу (для светофоров и колец). */
   approachDirs(node) {
     const out = [];
     if (node >= this.N) return out;
-    for (let d = 0; d < 8; d++) if (this.hasConn(node, d)) out.push(d);
+    const c = this.conn[node] | this.hwMask[node];
+    for (let d = 0; d < 8; d++) if ((c >> d) & 1) out.push(d);
     const l = this.link[node];
     if (l >= 0) out.push(this.buildingNodes[l].dir);
     return out;
@@ -2070,6 +2300,8 @@ class RoadManager {
     }
     const dc = dirFromDelta(-dx, dy);
     if (this.hasConn(c1, dc)) return 'cross';
+    // Диагональный съезд шоссе тоже занимает угол клетки.
+    if ((this.hwMask[c1] >> dc) & 1 || (this.hwMask[c2] >> opposite(dc)) & 1) return 'cross';
     return null;
   }
 
@@ -2122,6 +2354,13 @@ class RoadManager {
   }
 
   _clearTile(i, refund) {
+    const hws = [];
+    if (this.hwMask[i]) {
+      for (let d = 0; d < 8; d++) {
+        const h = (this.hwMask[i] >> d) & 1 ? this.hwAt.get(i * 8 + d) : null;
+        if (h) hws.push(h);
+      }
+    }
     const c = this.conn[i];
     for (let d = 0; d < 8; d++) {
       if ((c >> d) & 1) {
@@ -2142,6 +2381,8 @@ class RoadManager {
     this.span[i] = -1;
     this.anim.delete(i);
     this.tileCount--;
+    // Шоссе с этим концом исчезает (после очистки клетки, чтобы не зациклиться).
+    for (const h of hws) this.removeHighway(h, refund);
   }
 
   /** Удаление клетки (или всего пролёта моста/тоннеля). Подъезды зданий удалить нельзя. */
@@ -2220,6 +2461,7 @@ class RoadManager {
       paid: bytesToBase64(this.paid),
       spans: [...this.spans.values()].map((s) => [s.kind, s.dir, s.tiles]),
       special: [...this.special.entries()],
+      highways: [...this.highways.values()].map((h) => [h.a, h.b, h.da, h.db, h.ownA ? 1 : 0, h.ownB ? 1 : 0]),
     };
   }
 
@@ -2259,6 +2501,20 @@ class RoadManager {
     for (const [i, type] of data.special || []) {
       if (type === 'signal' || type === 'roundabout') this.special.set(i, type);
     }
+    this.highways.clear();
+    this.hwAt.clear();
+    this.hwMask.fill(0);
+    this.nextHwId = 1;
+    for (const e of Array.isArray(data.highways) ? data.highways : []) {
+      const [a, b, da, db, oa, ob] = Array.isArray(e) ? e : [];
+      const okTile = (t) => Number.isInteger(t) && t >= 0 && t < n && this.kind[t] === KIND.ROAD;
+      const okDir = (d) => Number.isInteger(d) && d >= 0 && d < 8;
+      if (!okTile(a) || !okTile(b) || a === b || !okDir(da) || !okDir(db)) throw new Error('Повреждённое шоссе');
+      if (((this.conn[a] | this.hwMask[a]) >> da) & 1 || ((this.conn[b] | this.hwMask[b]) >> db) & 1) throw new Error('Шоссе пересекается с дорогой');
+      const dist = Math.hypot((a % this.w) - (b % this.w), ((a / this.w) | 0) - ((b / this.w) | 0));
+      if (dist < SIM.highwayMin - 0.01 || dist > SIM.highwayMax + 0.01) throw new Error('Неверная длина шоссе');
+      this.addHighway(a, b, da, db, oa === 1, ob === 1);
+    }
     this.anim.clear();
   }
 }
@@ -2266,14 +2522,16 @@ return { KIND, emptyRefund, RoadManager };
 })();
 
 // ==== src/roads/roadBuilder.js ====
-__mod[10] = (function () {
-const { TERRAIN, SIM, DIRS } = __mod[0];
-const { KIND, emptyRefund } = __mod[9];
+__mod[11] = (function () {
+const { TERRAIN, SIM, DIRS, opposite } = __mod[0];
+const { KIND, emptyRefund } = __mod[10];
 const { dirFromDelta } = __mod[1];
+const { highwayGeometry, distanceToHighway } = __mod[8];
 // Строительный контроллер: логика инструментов «Дорога», «Удаление»,
 // «Перестройка», «Мост», «Тоннель», «Светофор», «Кольцо».
 // Во время перетаскивания путь только проектируется (с проверкой правил и
 // бюджета), фиксация происходит при отпускании пальца/кнопки.
+
 
 
 
@@ -2291,6 +2549,13 @@ const REASONS = {
   noRoads: 'Закончились дорожные сегменты',
   start: 'Начните дорогу на суше',
   edge: 'Нельзя строить у самого края карты',
+  noHighway: 'Нет шоссе — их дают в недельной награде',
+  hwShort: `Шоссе должно быть не короче ${SIM.highwayMin} клеток`,
+  hwLong: `Шоссе слишком длинное (максимум ${SIM.highwayMax} клеток)`,
+  hwEnd: 'Концы шоссе ставятся на суше или на обычной дороге',
+  hwDir: 'У конца шоссе нет свободного направления для съезда',
+  hwSame: 'Эти точки уже соединены шоссе',
+  hwRamp: 'Здесь съезд шоссе — подключитесь к нему с другой стороны',
 };
 
 function newState() {
@@ -2329,6 +2594,9 @@ class RoadBuilder {
     /** Дом, который можно повернуть этим жестом, и выбранный поворот (предпросмотр). */
     this.rotHouse = null;
     this.rot = null;
+    /** Шоссе: план (концы, направления, геометрия, причина отказа) и шоссе под сносом. */
+    this.hwPlan = null;
+    this.eraseHw = new Set();
   }
 
   get active() {
@@ -2367,7 +2635,11 @@ class RoadBuilder {
     if (tool === 'erase') {
       this.mode = 'erase';
       this.curTile = tile;
-      this.addErase(tile);
+      this.addErase(tile, wx, wy);
+      return;
+    }
+    if (tool === 'highway') {
+      this.beginHighway(tile);
       return;
     }
     if (tool === 'signal' || tool === 'roundabout') {
@@ -2384,7 +2656,7 @@ class RoadBuilder {
         const bld = this.game.buildings.list[b];
         tile = bld.driveway;
         this.startBuilding = b;
-        // Дом без подключённой дороги поворачивается подъездом туда, куда тянут.
+        // Дом поворачивается подъездом туда, куда тянут дорогу.
         if (tool === 'road' && this.game.buildings.canRotate(bld)) this.rotHouse = bld;
       }
       if (!this.validStart(tile)) return;
@@ -2410,6 +2682,10 @@ class RoadBuilder {
       this.updateStraight(wx, wy);
       return;
     }
+    if (this.mode === 'highway') {
+      this.updateHighway(wx, wy);
+      return;
+    }
     if (this.mode === 'tap' || this.mode === 'select') return;
     // Мелкий шаг вдоль траектории указателя, чтобы не пропускать клетки.
     const steps = Math.max(1, Math.ceil(dist / 0.08));
@@ -2423,13 +2699,17 @@ class RoadBuilder {
   samplePoint(px, py) {
     const tile = this.tileAt(px, py);
     if (tile < 0) return;
+    if (this.mode === 'erase' && tile === this.curTile) {
+      if (this.roads.highways.size) this.addErase(tile, px, py);
+      return;
+    }
     if (tile === this.curTile) {
       this.trackCorners(px, py, tile);
       return;
     }
     if (this.mode === 'erase') {
       this.curTile = tile;
-      this.addErase(tile);
+      this.addErase(tile, px, py);
       return;
     }
     if (this.mode === 'build') {
@@ -2497,8 +2777,16 @@ class RoadBuilder {
     if (tile === h.driveway) {
       this.rot = null;
     } else {
-      if (this.game.buildings.rotationBlock(h, tile)) return false;
-      this.rot = { house: h, from: h.driveway, tile, dir: d, removeOld: !this.roads.paid[h.driveway] };
+      const buildings = this.game.buildings;
+      if (buildings.rotationBlock(h, tile)) return false;
+      const plan = buildings.rotationPlan(h, tile);
+      if (plan.cost > this.available('roads')) {
+        // Подъезд подключён и останется дорогой — новой клетке нужен сегмент.
+        this.toast('noRoads');
+        this.invalidTile = tile;
+        return true;
+      }
+      this.rot = { house: h, from: h.driveway, tile, dir: d, removeOld: plan.removeOld, cost: plan.cost };
     }
     this.path = [tile];
     this.replay();
@@ -2516,8 +2804,15 @@ class RoadBuilder {
     if (!r || this.mode !== 'build') return false;
     const buildings = this.game.buildings;
     if (buildings.rotationBlock(r.house, r.tile)) return false;
+    const res = this.game.resources;
+    const plan = buildings.rotationPlan(r.house, r.tile);
+    if (plan.cost > res.get('roads')) return false;
     buildings.rotate(r.house, r.tile);
-    this.game.resources.add(this.roads.commit({ type: 'rotate', tiles: [r.from, r.tile] }));
+    res.spend({ roads: plan.cost });
+    res.add({ roads: plan.refund });
+    res.add(this.roads.commit({ type: 'rotate', tiles: [r.from, r.tile] }));
+    // Подъезд теперь настоящая дорога: пересчитываем расход остального пути.
+    this.replay();
     this.game.onHouseRotated(r.house);
     return true;
   }
@@ -2548,6 +2843,7 @@ class RoadBuilder {
         if (rotated && !result) result = { placed: 0, rotated: true };
       }
       else if (mode === 'erase') result = this.commitErase();
+      else if (mode === 'highway') result = this.commitHighway();
       else if (mode === 'tap') result = this.commitSpecial(this.tool, this.startTile);
     } catch (err) {
       console.error('Ошибка при строительстве', err);
@@ -2610,8 +2906,9 @@ class RoadBuilder {
 
   applyStart(tile) {
     this.st.set.add(tile);
-    // Новый подъезд повёрнутого дома бесплатный, как и прежний.
-    if (!this.isRoadV(tile) && !(this.rot && tile === this.rot.tile)) this.st.used.roads++;
+    // Новый подъезд повёрнутого дома стоит столько, сколько скажет план поворота.
+    if (this.rot && tile === this.rot.tile) this.st.used.roads += this.isRoadV(tile) ? 0 : this.rot.cost;
+    else if (!this.isRoadV(tile)) this.st.used.roads++;
   }
 
   /** Проверка шага p -> t. Возвращает код причины отказа или null. */
@@ -2625,6 +2922,7 @@ class RoadBuilder {
     const d = this.grid.dirBetween(p, t);
     if (d < 0) return 'gap';
     if (map.building[t] >= 0) return 'building';
+    if (((roads.hwMask[p] >> d) & 1) || ((roads.hwMask[t] >> opposite(d)) & 1)) return 'hwRamp';
     const ter = map.terrain[t];
     if (ter === TERRAIN.RESERVE) return 'reserve';
     const roadT = this.isRoadV(t);
@@ -2814,8 +3112,22 @@ class RoadBuilder {
     return { placed };
   }
 
-  addErase(tile) {
+  addErase(tile, px, py) {
     const roads = this.roads;
+    if ((!roads.kind[tile] || roads.locked[tile]) && px !== undefined && roads.highways.size) {
+      // Над эстакадой без дороги внизу — сносим шоссе, на которое указывают.
+      let best = null;
+      let bestD = 0.32;
+      for (const h of roads.highways.values()) {
+        const dd = distanceToHighway(h, px, py);
+        if (dd < bestD) {
+          bestD = dd;
+          best = h;
+        }
+      }
+      if (best) this.eraseHw.add(best.id);
+      return;
+    }
     if (!roads.kind[tile] || roads.locked[tile]) return;
     const sp = roads.spanOf(tile);
     if (sp) for (const t of sp.tiles) this.eraseSet.add(t);
@@ -2826,21 +3138,148 @@ class RoadBuilder {
     const roads = this.roads;
     const refund = emptyRefund();
     const tiles = [...this.eraseSet];
-    if (!tiles.length) {
+    const hws = [...this.eraseHw].map((id) => roads.highways.get(id)).filter(Boolean);
+    if (!tiles.length && !hws.length) {
       const t = this.startTile;
       if (t >= 0 && roads.locked[t]) this.game.notify('Подъезд к зданию удалить нельзя', 'info', 'locked');
       return null;
     }
-    if (!this.moved && tiles.length === 1 && roads.special.has(tiles[0])) {
+    if (!this.moved && tiles.length === 1 && !hws.length && roads.special.has(tiles[0])) {
       roads.removeSpecial(tiles[0], refund);
     } else {
+      for (const h of hws) roads.removeHighway(h, refund);
       for (const t of tiles) if (roads.kind[t]) roads.removeTile(t, refund);
     }
     const r2 = roads.commit({ type: 'erase', tiles });
     for (const k in r2) refund[k] += r2[k];
     this.game.resources.add(refund);
-    this.game.onErased({ count: tiles.length, refund, tiles });
+    this.game.onErased({ count: tiles.length + hws.length, refund, tiles });
     return refund;
+  }
+
+  // --- Шоссе ----------------------------------------------------------------------
+
+  /** Причина, по которой клетка не годится в конец шоссе, или null. */
+  hwEndBlock(t) {
+    const map = this.map;
+    const roads = this.roads;
+    const x = t % map.w;
+    const y = (t / map.w) | 0;
+    if (x < 1 || y < 1 || x >= map.w - 1 || y >= map.h - 1) return 'edge';
+    if (roads.kind[t]) return roads.kind[t] === KIND.ROAD ? null : 'hwEnd';
+    if (!map.inActive(x, y)) return 'area';
+    if (map.building[t] >= 0) return 'building';
+    if (map.terrain[t] === TERRAIN.RESERVE) return 'reserve';
+    if (map.terrain[t] !== TERRAIN.LAND) return 'hwEnd';
+    return null;
+  }
+
+  /** Свободное направление съезда у клетки t, ближайшее к вектору (vx, vy), или -1. */
+  pickHwDir(t, vx, vy) {
+    const roads = this.roads;
+    const ang = Math.atan2(vy, vx);
+    const cand = [];
+    for (let d = 0; d < 8; d++) {
+      let diff = Math.abs(Math.atan2(DIRS[d][1], DIRS[d][0]) - ang);
+      if (diff > Math.PI) diff = Math.PI * 2 - diff;
+      if (diff <= (70 * Math.PI) / 180) cand.push([diff, d]);
+    }
+    cand.sort((p, q) => p[0] - q[0]);
+    for (const [, d] of cand) {
+      if (roads.dirTaken(t, d)) continue;
+      if (d & 1) {
+        // Диагональный съезд не должен пересекать диагональную дорогу на углу.
+        const [c1, c2] = roads.crossingPair(t, d);
+        const dc = dirFromDelta(-DIRS[d][0], DIRS[d][1]);
+        if (roads.hasConn(c1, dc) || ((roads.hwMask[c1] >> dc) & 1) || ((roads.hwMask[c2] >> opposite(dc)) & 1)) continue;
+      }
+      return d;
+    }
+    return -1;
+  }
+
+  nearestDir(vx, vy) {
+    const ang = Math.atan2(vy, vx);
+    return (Math.round(ang / (Math.PI / 4)) + 8) & 7;
+  }
+
+  beginHighway(tile) {
+    const b = this.map.building[tile];
+    if (b >= 0) tile = this.game.buildings.list[b].driveway;
+    const reason = this.hwEndBlock(tile);
+    if (reason) {
+      this.toast(reason);
+      return;
+    }
+    if (this.available('highways') < 1) {
+      this.toast('noHighway');
+      return;
+    }
+    this.mode = 'highway';
+    this.path = [tile];
+    this.curTile = tile;
+    this.hwPlan = null;
+    this.game.emitBuildTick(0);
+  }
+
+  /** План шоссе a -> b: направления съездов, стоимость, геометрия и причина отказа. */
+  planHighway(a, b) {
+    const roads = this.roads;
+    const w = this.map.w;
+    const ax = a % w;
+    const ay = (a / w) | 0;
+    const bx = b % w;
+    const by = (b / w) | 0;
+    const dist = Math.hypot(bx - ax, by - ay);
+    let reason = dist < SIM.highwayMin ? 'hwShort' : dist > SIM.highwayMax ? 'hwLong' : this.hwEndBlock(b);
+    if (!reason && roads.hwBetween(a, b)) reason = 'hwSame';
+    const da = this.pickHwDir(a, bx - ax, by - ay);
+    const db = this.pickHwDir(b, ax - bx, ay - by);
+    if (!reason && (da < 0 || db < 0)) reason = 'hwDir';
+    const cost = (roads.kind[a] ? 0 : 1) + (roads.kind[b] ? 0 : 1);
+    if (!reason && this.available('highways') < 1) reason = 'noHighway';
+    if (!reason && this.available('roads') < cost) reason = 'noRoads';
+    const pa = da >= 0 ? da : this.nearestDir(bx - ax, by - ay);
+    const pb = db >= 0 ? db : this.nearestDir(ax - bx, ay - by);
+    return { a, b, da, db, cost, reason, ok: !reason, geo: highwayGeometry(w, a, b, pa, pb), pa, pb };
+  }
+
+  updateHighway(wx, wy) {
+    let t = this.tileAt(wx, wy);
+    if (t < 0) return;
+    const bi = this.map.building[t];
+    if (bi >= 0) t = this.game.buildings.list[bi].driveway;
+    if (t === this.path[0]) {
+      this.hwPlan = null;
+      return;
+    }
+    if (this.hwPlan && this.hwPlan.b === t) return;
+    this.hwPlan = this.planHighway(this.path[0], t);
+    this.curTile = t;
+    this.game.emitBuildTick(this.hwPlan.ok ? 2 : 0);
+  }
+
+  commitHighway() {
+    const plan = this.hwPlan;
+    if (!plan) {
+      this.game.notify('Протяните шоссе от этой точки к другой — от 3 до 14 клеток', 'info', 'hwHint');
+      return null;
+    }
+    if (!plan.ok) {
+      this.toast(plan.reason);
+      return null;
+    }
+    const roads = this.roads;
+    const ownA = !roads.kind[plan.a];
+    const ownB = !roads.kind[plan.b];
+    if (ownA) roads.placeTile(plan.a, KIND.ROAD, { paid: true });
+    if (ownB) roads.placeTile(plan.b, KIND.ROAD, { paid: true, delay: 0.12 });
+    const hw = roads.addHighway(plan.a, plan.b, plan.da, plan.db, ownA, ownB);
+    const res = this.game.resources;
+    res.spend({ highways: 1, roads: plan.cost });
+    res.add(roads.commit({ type: 'highway', tiles: [plan.a, plan.b] }));
+    this.game.onHighwayBuilt(hw, plan.cost);
+    return { highway: hw.id, placed: plan.cost };
   }
 
   commitSpecial(type, tile) {
@@ -2926,7 +3365,7 @@ class RoadBuilder {
 
   computeChain(t) {
     const roads = this.roads;
-    const isMember = (i) => roads.kind[i] && !roads.locked[i] && roads.link[i] < 0 && !roads.special.has(i) && roads.roadDegree(i) <= 2;
+    const isMember = (i) => roads.kind[i] && !roads.locked[i] && roads.link[i] < 0 && !roads.special.has(i) && !roads.hwMask[i] && roads.roadDegree(i) <= 2;
     if (!isMember(t)) return null;
     const members = new Set([t]);
     const anchors = [];
@@ -3049,9 +3488,9 @@ return { RoadBuilder, REASONS, dirFromDelta };
 })();
 
 // ==== src/map/buildings.js ====
-__mod[11] = (function () {
-const { DIRS, SIM, TERRAIN, ORTHO_DIRS } = __mod[0];
-const { KIND } = __mod[9];
+__mod[12] = (function () {
+const { DIRS, SIM, TERRAIN, ORTHO_DIRS, opposite } = __mod[0];
+const { KIND } = __mod[10];
 // Здания: жилые дома (источники машин) и объекты назначения (источники заказов).
 // BuildingManager отвечает за размещение без наложений и с гарантированным подъездом.
 
@@ -3175,6 +3614,7 @@ class BuildingManager {
     const dw = dwy * w + dwx;
     if (!map.spawnable[dw] || map.building[dw] >= 0 || !map.inActive(dwx, dwy)) return null;
     if (roads.kind[dw] && (roads.kind[dw] !== KIND.ROAD || roads.link[dw] >= 0)) return null;
+    if ((roads.hwMask[dw] >> opposite(doorDir)) & 1) return null;
 
     const inFootprint = (tx, ty) => tx >= x && ty >= y && tx < x + size && ty < y + size;
 
@@ -3208,12 +3648,9 @@ class BuildingManager {
     };
   }
 
-  /**
-   * Дом можно поворачивать, пока к его подъезду не подведена дорога, —
-   * так поворот никогда не разрывает уже построенную сеть.
-   */
+  /** Поворачивать подъезд можно у любого дома (у больших зданий въезд неподвижен). */
   canRotate(b) {
-    return !!b && b.kind === 'house' && !this.roads.conn[b.driveway];
+    return !!b && b.kind === 'house';
   }
 
   /** Можно ли повернуть дом подъездом к соседней клетке tile: null или код причины. */
@@ -3221,7 +3658,7 @@ class BuildingManager {
     const map = this.map;
     const roads = this.roads;
     const w = map.w;
-    if (!this.canRotate(b)) return b && b.kind === 'house' ? 'connected' : 'kind';
+    if (!this.canRotate(b)) return 'kind';
     if (tile === b.driveway) return 'same';
     const d = map.grid.dirBetween(b.doorTile, tile);
     if (d < 0 || (d & 1)) return 'dir';
@@ -3233,23 +3670,45 @@ class BuildingManager {
     if (map.terrain[tile] !== TERRAIN.LAND) return 'terrain';
     const k = roads.kind[tile];
     if (k && (k !== KIND.ROAD || roads.link[tile] >= 0 || roads.span[tile] >= 0)) return 'road';
+    if ((roads.hwMask[tile] >> opposite(d)) & 1) return 'road';
     return null;
   }
 
   /**
+   * Что произойдёт при повороте дома к клетке tile.
+   * Сегменты сохраняются: у дома всегда ровно одна «своя» клетка подъезда.
+   *  - старый подъезд без дорог убирается, а его статус (бесплатный/купленный)
+   *    переходит к новому; если новый подъезд — уже готовая дорога, купленный
+   *    старый подъезд возвращает сегмент;
+   *  - старый подъезд с дорогами остаётся обычной дорогой (сеть не рвётся),
+   *    а новая клетка подъезда стоит один сегмент.
+   */
+  rotationPlan(b, tile) {
+    const roads = this.roads;
+    const old = b.driveway;
+    const empty = !roads.kind[tile];
+    if (!roads.conn[old] && !roads.hwMask[old]) {
+      return { removeOld: true, cost: 0, refund: !empty && roads.paid[old] ? 1 : 0, newPaid: empty && roads.paid[old] === 1 };
+    }
+    return { removeOld: false, cost: empty ? 1 : 0, refund: 0, newPaid: empty };
+  }
+
+  /**
    * Поворачивает дом подъездом к клетке tile (проверка — rotationBlock).
-   * Старый подъезд убирается, если это бесплатная клетка самого дома;
-   * купленная игроком дорога остаётся обычной дорогой.
+   * Возвращает план поворота: сколько сегментов списать (cost) и вернуть (refund).
    */
   rotate(b, tile) {
     const roads = this.roads;
+    const plan = this.rotationPlan(b, tile);
     const old = b.driveway;
     roads.link[old] = -1;
     roads.locked[old] = 0;
-    if (!roads.conn[old] && !roads.paid[old]) roads.removeTile(old);
+    if (plan.removeOld) roads.removeTile(old);
     b.driveway = tile;
     b.doorDir = this.map.grid.dirBetween(b.doorTile, tile);
     roads.attachBuilding(b);
+    if (plan.newPaid) roads.paid[tile] = 1;
+    return plan;
   }
 
   add(kind, color, place, time) {
@@ -3338,7 +3797,7 @@ return { Building, House, Destination, BuildingManager };
 })();
 
 // ==== src/traffic/car.js ====
-__mod[12] = (function () {
+__mod[13] = (function () {
 
 // Автомобиль: логическое положение (ребро маршрута + смещение) и визуальная поза.
 //
@@ -3393,6 +3852,8 @@ class Car {
     this.ringNode = -1;
     this.ringAngle = 0;
     this.inTunnel = false;
+    /** Машина на эстакаде шоссе (рисуется поверх зданий). */
+    this.elevated = false;
     this.braking = false;
     this.honkT = 0;
   }
@@ -3405,7 +3866,7 @@ return { Car };
 })();
 
 // ==== src/utils/heap.js ====
-__mod[13] = (function () {
+__mod[14] = (function () {
 
 // Двоичная min-куча на типизированных массивах (для A* и Дейкстры).
 
@@ -3476,7 +3937,7 @@ return { MinHeap };
 })();
 
 // ==== src/utils/math.js ====
-__mod[14] = (function () {
+__mod[15] = (function () {
 
 // Общие математические функции и форматирование.
 
@@ -3547,9 +4008,9 @@ return { TAU, clamp, lerp, mod, smoothstep, easeOutCubic, easeInOutSine, easeOut
 })();
 
 // ==== src/roads/intersections.js ====
-__mod[15] = (function () {
+__mod[16] = (function () {
 const { SIM, SIGNAL, DIR_UNIT, DIR_LEN } = __mod[0];
-const { TAU, mod } = __mod[14];
+const { TAU, mod } = __mod[15];
 // Перекрёстки: геометрия проезда через узел, таблица конфликтов траекторий
 // и контроллеры (нерегулируемый, светофор, кольцо).
 //
@@ -3906,10 +4367,10 @@ return { CTRL, CTRL_NAMES, HALF, RING_ENTRY, RING_EXIT, evalPiece, QUAD_VIS, RIN
 })();
 
 // ==== src/traffic/pathfinding.js ====
-__mod[16] = (function () {
+__mod[17] = (function () {
 const { SIM } = __mod[0];
-const { MinHeap } = __mod[13];
-const { CTRL } = __mod[15];
+const { MinHeap } = __mod[14];
+const { CTRL } = __mod[16];
 // Поиск маршрутов: A* для пути точка-точка и Дейкстра от здания назначения
 // для выбора ближайшего подходящего дома. Узлы зданий — тупиковые:
 // через чужое здание проехать нельзя.
@@ -3971,7 +4432,8 @@ class PathFinder {
     const { g, seen, closed, prev, heap } = this;
     const gx = roads.nodeX[goal];
     const gy = roads.nodeY[goal];
-    const invSpeed = 1 / SIM.maxSpeed;
+    // С шоссе машины едут быстрее обычного — эвристика должна это учитывать.
+    const invSpeed = 1 / (SIM.maxSpeed * (roads.highways.size ? SIM.highwaySpeed : 1));
     heap.clear();
     g[start] = 0;
     seen[start] = stamp;
@@ -3979,6 +4441,8 @@ class PathFinder {
     heap.push(start, Math.hypot(roads.nodeX[start] - gx, roads.nodeY[start] - gy) * invSpeed);
     const conn = roads.conn;
     const link = roads.link;
+    const hwMask = roads.hwMask;
+    const hwAt = roads.hwAt;
     const offs = roads.grid.offsets;
     let expanded = 0;
     while (heap.size) {
@@ -4013,6 +4477,14 @@ class PathFinder {
         }
       }
       if (link[node] >= 0) visit(N + link[node], 1);
+      const hm = hwMask[node];
+      if (hm) {
+        for (let d = 0; d < 8; d++) {
+          if (!((hm >> d) & 1)) continue;
+          const h = hwAt.get(node * 8 + d);
+          if (h) visit(h.a === node ? h.b : h.a, h.len / SIM.highwaySpeed);
+        }
+      }
     }
     return null;
   }
@@ -4032,7 +4504,7 @@ class PathFinder {
     for (let k = from; k < route.length - 1; k++) {
       const a = route[k];
       const b = route[k + 1];
-      cost += this.edgeCost(a, b, this.roads.edgeLength(a, b), dynamic);
+      cost += this.edgeCost(a, b, this.roads.edgeTravelLength(a, b), dynamic);
     }
     return cost;
   }
@@ -4058,6 +4530,8 @@ class PathFinder {
     heap.push(source, 0);
     const conn = roads.conn;
     const link = roads.link;
+    const hwMask = roads.hwMask;
+    const hwAt = roads.hwAt;
     const offs = roads.grid.offsets;
     const buildings = this.traffic.game.buildings;
     while (heap.size) {
@@ -4092,6 +4566,14 @@ class PathFinder {
         }
       }
       if (link[node] >= 0) visit(N + link[node], 1);
+      const hm = hwMask[node];
+      if (hm) {
+        for (let d = 0; d < 8; d++) {
+          if (!((hm >> d) & 1)) continue;
+          const h = hwAt.get(node * 8 + d);
+          if (h) visit(h.a === node ? h.b : h.a, h.len / SIM.highwaySpeed);
+        }
+      }
     }
     const tree = { version: roads.version, houses, prev, source };
     this.trees.set(dest.index, tree);
@@ -4117,9 +4599,9 @@ return { PathFinder };
 })();
 
 // ==== src/traffic/congestion.js ====
-__mod[17] = (function () {
+__mod[18] = (function () {
 const { SIM } = __mod[0];
-const { lerp, clamp } = __mod[14];
+const { lerp, clamp } = __mod[15];
 // Оценка загруженности: нагрузка на каждую полосу, на участок дороги
 // (для цветовой подсветки) и общий процент машин, стоящих в пробке.
 
@@ -4189,14 +4671,15 @@ return { Congestion };
 })();
 
 // ==== src/traffic/trafficManager.js ====
-__mod[18] = (function () {
+__mod[19] = (function () {
 const { SIM } = __mod[0];
-const { Car } = __mod[12];
-const { PathFinder } = __mod[16];
-const { Congestion } = __mod[17];
-const { CTRL, NodeState, evalPiece, pieceVisualLength, movementsConflict, createSignal, updateSignal, signalIsGreen, ringCanEnter, RING_ENTRY } = __mod[15];
-const { KIND } = __mod[9];
-const { clamp, mod, TAU } = __mod[14];
+const { Car } = __mod[13];
+const { PathFinder } = __mod[17];
+const { Congestion } = __mod[18];
+const { CTRL, NodeState, evalPiece, pieceVisualLength, movementsConflict, createSignal, updateSignal, signalIsGreen, ringCanEnter, RING_ENTRY } = __mod[16];
+const { KIND } = __mod[10];
+const { sampleHighway } = __mod[8];
+const { clamp, mod, TAU } = __mod[15];
 // Управление транспортом: диспетчеризация машин, движение по полосам,
 // очереди, проезд перекрёстков, парковка, перестроение маршрутов.
 //
@@ -4205,6 +4688,7 @@ const { clamp, mod, TAU } = __mod[14];
 // регулируемым узлом она останавливается у стоп-линии и запрашивает проезд.
 // Контроллер узла выдаёт разрешение, если траектория не конфликтует с уже
 // проезжающими машинами и на выезде есть место (правило «не блокируй перекрёсток»).
+
 
 
 
@@ -4255,7 +4739,7 @@ class TrafficManager {
     const key = this.laneKey(a, b);
     let lane = this.lanes.get(key);
     if (!lane) {
-      lane = { key, from: a, to: b, len: this.roads.edgeLength(a, b), cars: [], reserved: 0, load: 0 };
+      lane = { key, from: a, to: b, len: this.roads.edgeLength(a, b), hw: this.roads.hwBetween(a, b), cars: [], reserved: 0, load: 0 };
       this.lanes.set(key, lane);
     }
     return lane;
@@ -4370,7 +4854,7 @@ class TrafficManager {
     if (idx > 0) limit = laneCars[idx - 1].d - car.d - SPACING;
     const b = route[e + 1];
     const last = e + 2 >= route.length;
-    let vmax = SIM.maxSpeed;
+    let vmax = lane.hw ? SIM.maxSpeed * SIM.highwaySpeed : SIM.maxSpeed;
 
     if (last) {
       if (car.state === 'stuck') {
@@ -4592,28 +5076,49 @@ class TrafficManager {
     const r = this.roads;
     const route = car.route;
     const e = car.e;
-    const L = car.lane.len;
+    const lane = car.lane;
+    const L = lane.len;
     const d = car.d;
+    const A = route[e];
+    const B = route[e + 1];
+    // Ребро делится на две половины, примыкающие к узлам; у шоссе между
+    // наземными съездами (hA, hB) лежит эстакада.
+    const hw = lane.hw;
+    const fromA = hw ? hw.a === A : true;
+    const hA = hw ? (fromA ? hw.hA : hw.hB) : L * 0.5;
+    const hB = hw ? (fromA ? hw.hB : hw.hA) : L * 0.5;
+    if (hw && d > hA && d < L - hB) {
+      sampleHighway(hw, d - hA, fromA, POSE);
+      car.x = POSE.x;
+      car.y = POSE.y;
+      car.angle = POSE.a;
+      car.scale = 1;
+      car.ringNode = -1;
+      car.inTunnel = false;
+      car.elevated = true;
+      return;
+    }
+    car.elevated = false;
     let node;
     let prev;
     let next;
     let a;
     let b;
     let s;
-    if (d < L * 0.5) {
-      node = route[e];
+    if (d <= hA) {
+      node = A;
       prev = e > 0 ? route[e - 1] : -1;
-      next = route[e + 1];
-      b = L * 0.5;
-      a = prev >= 0 ? r.edgeLength(prev, node) * 0.5 : 0;
+      next = B;
+      b = hA;
+      a = prev >= 0 ? r.halfLen(node, prev) : 0;
       s = a + d;
     } else {
-      node = route[e + 1];
-      prev = route[e];
+      node = B;
+      prev = A;
       next = e + 2 < route.length ? route[e + 2] : -1;
-      a = L * 0.5;
-      b = next >= 0 ? r.edgeLength(node, next) * 0.5 : 0;
-      s = d - a;
+      a = hB;
+      b = next >= 0 ? r.halfLen(node, next) : 0;
+      s = d - (L - hB);
     }
     const inD = prev >= 0 ? r.dirBetweenNodes(node, prev) : -1;
     const outD = next >= 0 ? r.dirBetweenNodes(node, next) : -1;
@@ -4810,6 +5315,12 @@ class TrafficManager {
 
   revalidate() {
     const r = this.roads;
+    // Полосы шоссе: шоссе могло исчезнуть или появиться заново между теми же клетками.
+    for (const lane of this.lanes.values()) {
+      if (lane.from >= r.N || lane.to >= r.N || r.grid.dirBetween(lane.from, lane.to) >= 0) continue;
+      lane.hw = r.hwBetween(lane.from, lane.to);
+      if (lane.hw) lane.len = lane.hw.len;
+    }
     for (const car of this.cars) {
       if (car.removed) continue;
       if (car.lane) {
@@ -4981,18 +5492,18 @@ return { TrafficManager };
 })();
 
 // ==== src/systems/resources.js ====
-__mod[19] = (function () {
+__mod[20] = (function () {
 const { Emitter } = __mod[7];
 // Строительные ресурсы игрока.
 
 
-const RESOURCE_KEYS = ['roads', 'bridges', 'tunnels', 'signals', 'roundabouts'];
+const RESOURCE_KEYS = ['roads', 'bridges', 'tunnels', 'signals', 'roundabouts', 'highways'];
 
 class Resources {
   constructor(initial = {}) {
     this.events = new Emitter();
-    this.values = { roads: 0, bridges: 0, tunnels: 0, signals: 0, roundabouts: 0 };
-    this.spent = { roads: 0, bridges: 0, tunnels: 0, signals: 0, roundabouts: 0 };
+    this.values = Object.fromEntries(RESOURCE_KEYS.map((k) => [k, 0]));
+    this.spent = Object.fromEntries(RESOURCE_KEYS.map((k) => [k, 0]));
     this.add(initial, true);
   }
 
@@ -5044,7 +5555,7 @@ return { RESOURCE_KEYS, Resources };
 })();
 
 // ==== src/systems/economy.js ====
-__mod[20] = (function () {
+__mod[21] = (function () {
 const { SCORE } = __mod[0];
 // Подсчёт очков и игровой статистики.
 
@@ -5132,9 +5643,9 @@ return { Economy };
 })();
 
 // ==== src/systems/progression.js ====
-__mod[21] = (function () {
+__mod[22] = (function () {
 const { GOALS, REWARD_OPTIONS, TOOLS, PALETTE, MAX_BUILDINGS } = __mod[0];
-const { clamp, lerp } = __mod[14];
+const { clamp, lerp } = __mod[15];
 // Прогрессия: игровое время и недели, появление зданий, рост спроса,
 // новые районы и цвета, награды, цели и открытие инструментов.
 
@@ -5333,6 +5844,7 @@ class Progression {
           unlocked.push(t);
           if (t.id === 'signal') this.game.resources.add({ signals: 2 });
           if (t.id === 'roundabout') this.game.resources.add({ roundabouts: 1 });
+          if (t.id === 'highway') this.game.resources.add({ highways: 1 });
         }
       }
       this.pendingReward = { week: this.week, options: this.makeRewardOptions(), unlocked: unlocked.map((t) => t.id) };
@@ -5479,6 +5991,10 @@ class Progression {
       out.roads = (out.roads || 0) + out.roundabouts * 4;
       delete out.roundabouts;
     }
+    if (out.highways && !this.unlockedTools.has('highway')) {
+      out.roads = (out.roads || 0) + out.highways * 6;
+      delete out.highways;
+    }
     return out;
   }
 
@@ -5523,9 +6039,9 @@ return { Progression };
 })();
 
 // ==== src/render/effects.js ====
-__mod[22] = (function () {
+__mod[23] = (function () {
 const { TILE } = __mod[0];
-const { clamp, easeOutCubic, TAU } = __mod[14];
+const { clamp, easeOutCubic, TAU } = __mod[15];
 // Короткоживущие визуальные эффекты: всплывающие очки, волны, облачка.
 
 
@@ -5598,22 +6114,22 @@ return { Effects };
 })();
 
 // ==== src/game.js ====
-__mod[23] = (function () {
-const { DIFFICULTY, PALETTE, SIM, TERRAIN, DIRS, ORTHO_DIRS } = __mod[0];
+__mod[24] = (function () {
+const { DIFFICULTY, PALETTE, SIM, TERRAIN, DIRS, ORTHO_DIRS, opposite } = __mod[0];
 const { GameMap } = __mod[6];
 const { getMapDef, DEMO_MAP } = __mod[5];
-const { RoadManager, KIND } = __mod[9];
-const { RoadBuilder } = __mod[10];
-const { BuildingManager } = __mod[11];
-const { TrafficManager } = __mod[18];
-const { Resources } = __mod[19];
-const { Economy } = __mod[20];
-const { Progression } = __mod[21];
-const { Effects } = __mod[22];
+const { RoadManager, KIND } = __mod[10];
+const { RoadBuilder } = __mod[11];
+const { BuildingManager } = __mod[12];
+const { TrafficManager } = __mod[19];
+const { Resources } = __mod[20];
+const { Economy } = __mod[21];
+const { Progression } = __mod[22];
+const { Effects } = __mod[23];
 const { Emitter } = __mod[7];
 const { RNG, randomSeed } = __mod[2];
-const { MinHeap } = __mod[13];
-const { clamp } = __mod[14];
+const { MinHeap } = __mod[14];
+const { clamp } = __mod[15];
 // Игровая партия: связывает карту, дороги, здания, транспорт, экономику
 // и прогрессию. Не знает о DOM — общается с приложением через события
 // и объект ui (уведомления, окна наград и т. п.).
@@ -5770,6 +6286,14 @@ class Game {
     this.stats.built += info.placed;
     if (info.placed > 0 || info.rebuilt) this.sfx('build');
     this.events.emit('built', info);
+  }
+
+  onHighwayBuilt(hw, placed) {
+    this.stats.built += placed;
+    const w = this.map.w;
+    for (const t of [hw.a, hw.b]) this.effects.ripple((t % w) + 0.5, Math.floor(t / w) + 0.5, '#2B2F36', 1);
+    this.sfx('build');
+    this.events.emit('built', { placed: placed || 1, highway: true });
   }
 
   onHouseRotated(house) {
@@ -6108,6 +6632,8 @@ class Game {
         if (ter === TERRAIN.RESERVE) continue;
         if (roads.link[n] >= 0 && n !== to) continue;
         const connected = roads.kind[cur] && roads.kind[n] && roads.hasConn(cur, d);
+        // Направления съездов шоссе заняты.
+        if (!connected && (((roads.hwMask[cur] >> d) & 1) || ((roads.hwMask[n] >> opposite(d)) & 1))) continue;
         // Существующие пролёты — только по их собственным соединениям.
         if ((roads.span[n] >= 0 || roads.span[cur] >= 0) && !connected) continue;
         if ((d & 1) && !connected) {
@@ -6157,8 +6683,8 @@ return { Game, KIND };
 })();
 
 // ==== src/render/camera.js ====
-__mod[24] = (function () {
-const { clamp, lerp, easeInOutSine } = __mod[14];
+__mod[25] = (function () {
+const { clamp, lerp, easeInOutSine } = __mod[15];
 // Камера: масштаб, перемещение, плавные переходы и ограничение границами карты.
 
 
@@ -6276,7 +6802,7 @@ return { Camera };
 })();
 
 // ==== src/render/terrainRenderer.js ====
-__mod[25] = (function () {
+__mod[26] = (function () {
 const { TILE, TERRAIN } = __mod[0];
 const { hashInt } = __mod[2];
 // Отрисовка рельефа в закэшированный offscreen-холст.
@@ -6616,9 +7142,9 @@ return { TerrainRenderer };
 })();
 
 // ==== src/render/buildingRenderer.js ====
-__mod[26] = (function () {
+__mod[27] = (function () {
 const { TILE, PALETTE } = __mod[0];
-const { easeOutBack, clamp, TAU, mixColor } = __mod[14];
+const { easeOutBack, clamp, TAU, mixColor } = __mod[15];
 // Отрисовка зданий: дома с двускатной крышей и пять типов объектов
 // назначения с собственными силуэтами, парковкой, заказами и таймером перегрузки.
 
@@ -6951,7 +7477,7 @@ return { BuildingRenderer };
 })();
 
 // ==== src/render/carRenderer.js ====
-__mod[27] = (function () {
+__mod[28] = (function () {
 const { TILE, SIM, PALETTE } = __mod[0];
 // Отрисовка машин: корпус, лобовое стекло, стоп-сигналы, тень.
 
@@ -6980,8 +7506,11 @@ class CarRenderer {
     this.W = W;
   }
 
-  /** base: матрица мира [k, ox, oy] — масштаб и смещение. */
-  draw(ctx, cars, base, view) {
+  /**
+   * base: матрица мира [k, ox, oy] — масштаб и смещение.
+   * elevated: true — только машины на эстакадах, false — только наземные.
+   */
+  draw(ctx, cars, base, view, elevated = false) {
     const T = TILE;
     const [k, ox, oy] = base;
     const L = this.L;
@@ -6991,7 +7520,7 @@ class CarRenderer {
     const y0 = view.y0 - 1;
     const y1 = view.y1 + 1;
     for (const car of cars) {
-      if (!car.lane) continue;
+      if (!car.lane || !!car.elevated !== elevated) continue;
       if (car.x < x0 || car.x > x1 || car.y < y0 || car.y > y1) continue;
       const cos = Math.cos(car.angle);
       const sin = Math.sin(car.angle);
@@ -7025,11 +7554,11 @@ return { CarRenderer };
 })();
 
 // ==== src/roads/roadRenderer.js ====
-__mod[28] = (function () {
+__mod[29] = (function () {
 const { TILE, DIRS, DIR_UNIT, ROAD_STYLE, SIM, TERRAIN } = __mod[0];
-const { KIND } = __mod[9];
-const { signalColor, CTRL } = __mod[15];
-const { easeOutBack, clamp } = __mod[14];
+const { KIND } = __mod[10];
+const { signalColor, CTRL } = __mod[16];
+const { easeOutBack, clamp } = __mod[15];
 // Отрисовка дорог: плавные повороты кривыми Безье, перекрёстки, мосты,
 // тоннели, кольца, светофоры, подсветка загруженности и предпросмотр стройки.
 
@@ -7081,7 +7610,8 @@ class RoadRenderer {
     const w = roads.w;
     const cx = ((i % w) + 0.5) * T;
     const cy = (((i / w) | 0) + 0.5) * T;
-    const c = roads.conn[i];
+    // Съезды шоссе рисуются наземным отрезком до края клетки.
+    const c = roads.conn[i] | roads.hwMask[i];
     const dirs = [];
     for (let d = 0; d < 8; d++) if ((c >> d) & 1) dirs.push(d);
     const link = roads.link[i];
@@ -7217,6 +7747,200 @@ class RoadRenderer {
 
     this.drawSpecials(ctx, game, view, time);
     this.drawPortals(ctx, roads, view);
+  }
+
+  /**
+   * Эстакады шоссе поверх зданий: тень на земле, опоры, бортики, полотно,
+   * разметка. Высота плавно растёт от съездов к середине.
+   */
+  drawHighways(ctx, game, view, time, settings) {
+    const roads = game.roads;
+    if (!roads.highways.size) return;
+    const T = TILE;
+    const W = ROAD_STYLE.width * T;
+    const vx0 = view.x0 - 2;
+    const vx1 = view.x1 + 2;
+    const vy0 = view.y0 - 2;
+    const vy1 = view.y1 + 2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const list = [];
+    for (const h of roads.highways.values()) {
+      const [x0, y0, , , , , x3, y3] = h.ctrl;
+      const bx0 = Math.min(x0, x3, h.ctrl[2], h.ctrl[4]);
+      const bx1 = Math.max(x0, x3, h.ctrl[2], h.ctrl[4]);
+      const by0 = Math.min(y0, y3, h.ctrl[3], h.ctrl[5]);
+      const by1 = Math.max(y0, y3, h.ctrl[3], h.ctrl[5]);
+      if (bx1 < vx0 || bx0 > vx1 || by1 < vy0 || by0 > vy1) continue;
+      list.push(h);
+    }
+    if (!list.length) return;
+    const lift = (s, L) => {
+      const e = Math.min(s, L - s);
+      const t = clamp(e / 1.1, 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+    // Тень (смещается тем сильнее, чем выше полотно) и опоры.
+    ctx.fillStyle = 'rgba(25,35,50,0.16)';
+    for (const h of list) {
+      const n = h.cum.length;
+      const left = [];
+      const right = [];
+      for (let i = 0; i < n; i++) {
+        const k = lift(h.cum[i], h.curveLen);
+        const [x, y, nx, ny] = this.hwFrame(h, i);
+        const sx = x * T + k * T * 0.1;
+        const sy = y * T + k * T * 0.24;
+        left.push(sx + nx * W * 0.62, sy + ny * W * 0.62);
+        right.push(sx - nx * W * 0.62, sy - ny * W * 0.62);
+      }
+      ctx.beginPath();
+      ctx.moveTo(left[0], left[1]);
+      for (let i = 2; i < left.length; i += 2) ctx.lineTo(left[i], left[i + 1]);
+      for (let i = right.length - 2; i >= 0; i -= 2) ctx.lineTo(right[i], right[i + 1]);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#B9B2A6';
+    for (const h of list) {
+      const step = 1.6;
+      const count = Math.max(1, Math.round(h.curveLen / step));
+      for (let j = 1; j < count; j++) {
+        const s = (h.curveLen * j) / count;
+        if (lift(s, h.curveLen) < 0.85) continue;
+        const i = this.hwIndexAt(h, s);
+        const [x, y] = this.hwFrame(h, i);
+        ctx.beginPath();
+        ctx.ellipse(x * T + T * 0.05, y * T + T * 0.12, T * 0.09, T * 0.13, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    // Полотно: бортики, асфальт, разметка, загруженность.
+    const paths = list.map((h) => this.hwPath(h));
+    ctx.strokeStyle = '#8F8778';
+    ctx.lineWidth = W + T * 0.2;
+    for (const p of paths) ctx.stroke(p);
+    ctx.strokeStyle = '#E8E1D3';
+    ctx.lineWidth = W + T * 0.14;
+    for (const p of paths) ctx.stroke(p);
+    ctx.strokeStyle = '#4A4E59';
+    ctx.lineWidth = W;
+    for (const p of paths) ctx.stroke(p);
+    ctx.save();
+    ctx.setLineDash([T * 0.16, T * 0.14]);
+    ctx.strokeStyle = 'rgba(255,214,102,0.7)';
+    ctx.lineWidth = T * 0.035;
+    for (const p of paths) ctx.stroke(p);
+    ctx.restore();
+    if (settings && settings.showCongestion) {
+      const cong = game.traffic.congestion;
+      ctx.lineWidth = T * 0.075;
+      ctx.globalAlpha = 0.85;
+      list.forEach((h, k) => {
+        const load = cong.loadOf(h.a, h.b);
+        if (load === undefined) return;
+        ctx.strokeStyle = loadColor(load);
+        ctx.stroke(paths[k]);
+      });
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /** Точка i осевой линии шоссе (в клетках) и единичная нормаль к ней. */
+  hwFrame(h, i) {
+    const pts = h.pts;
+    const n = h.cum.length - 1;
+    const a = Math.max(0, i - 1);
+    const b = Math.min(n, i + 1);
+    let dx = pts[b * 2] - pts[a * 2];
+    let dy = pts[b * 2 + 1] - pts[a * 2 + 1];
+    const l = Math.hypot(dx, dy) || 1;
+    dx /= l;
+    dy /= l;
+    return [pts[i * 2], pts[i * 2 + 1], -dy, dx];
+  }
+
+  hwIndexAt(h, s) {
+    const cum = h.cum;
+    let i = 0;
+    while (i < cum.length - 1 && cum[i] < s) i++;
+    return i;
+  }
+
+  /** Path2D осевой линии шоссе в пикселях мира (с наземными съездами). */
+  hwPath(h, w = null) {
+    const T = TILE;
+    const p = new Path2D();
+    const pts = h.pts;
+    if (w !== null) {
+      p.moveTo(((h.a % w) + 0.5) * T, (((h.a / w) | 0) + 0.5) * T);
+      p.lineTo(pts[0] * T, pts[1] * T);
+    } else {
+      p.moveTo(pts[0] * T, pts[1] * T);
+    }
+    for (let i = 2; i < pts.length; i += 2) p.lineTo(pts[i] * T, pts[i + 1] * T);
+    if (w !== null) p.lineTo(((h.b % w) + 0.5) * T, (((h.b / w) | 0) + 0.5) * T);
+    return p;
+  }
+
+  /** Предпросмотр шоссе (поверх зданий) и подсветка шоссе под сносом. */
+  drawHighwayPreview(ctx, game, time) {
+    const b = game.builder;
+    if (!b) return;
+    const roads = game.roads;
+    const T = TILE;
+    const w = roads.w;
+    const W = ROAD_STYLE.width * T;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (b.mode === 'erase' && b.eraseHw.size) {
+      ctx.strokeStyle = C.erase;
+      ctx.lineWidth = W * 1.3;
+      for (const id of b.eraseHw) {
+        const h = roads.highways.get(id);
+        if (h) ctx.stroke(this.hwPath(h, w));
+      }
+    }
+    if (b.mode !== 'highway') return;
+    const a = b.path[0];
+    const pulse = 0.5 + 0.5 * Math.sin(time * 6);
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.strokeStyle = C.preview;
+    ctx.lineWidth = T * 0.07;
+    ctx.beginPath();
+    ctx.arc(((a % w) + 0.5) * T, (((a / w) | 0) + 0.5) * T, T * (0.2 + pulse * 0.05), 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    const plan = b.hwPlan;
+    if (!plan) return;
+    const h = { a: plan.a, b: plan.b, ...plan.geo };
+    const p = this.hwPath(h, w);
+    const color = plan.ok ? C.preview : C.invalid;
+    ctx.strokeStyle = color;
+    ctx.globalAlpha = 0.35;
+    ctx.lineWidth = W + T * 0.2;
+    ctx.stroke(p);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = plan.ok ? 'rgba(74,78,89,0.75)' : 'rgba(226,85,60,0.45)';
+    ctx.lineWidth = W;
+    ctx.stroke(p);
+    ctx.save();
+    ctx.setLineDash([T * 0.16, T * 0.14]);
+    ctx.strokeStyle = 'rgba(255,255,255,0.8)';
+    ctx.lineWidth = T * 0.035;
+    ctx.stroke(p);
+    ctx.restore();
+    for (const t of [plan.a, plan.b]) {
+      const x = ((t % w) + 0.5) * T;
+      const y = (((t / w) | 0) + 0.5) * T;
+      ctx.fillStyle = 'rgba(255,255,255,0.95)';
+      ctx.beginPath();
+      ctx.arc(x, y, T * (roads.kind[t] ? 0.12 : 0.09), 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = T * 0.05;
+      ctx.stroke();
+    }
   }
 
   drawCongestion(ctx, game, view) {
@@ -7409,9 +8133,18 @@ class RoadRenderer {
 
     // Поворот дома: старый подъезд исчезнет, новый идёт от дома к первой клетке.
     const rot = b.mode === 'build' ? b.rot : null;
-    if (rot && rot.removeOld) {
+    if (rot) {
       const p = new Path2D();
-      this.addTile(p, roads, rot.from);
+      if (rot.removeOld) {
+        this.addTile(p, roads, rot.from);
+      } else {
+        // Подключённый подъезд остаётся дорогой — исчезает только съезд к дому.
+        const d = roads.grid.dirBetween(rot.from, rot.house.doorTile);
+        const cx = ((rot.from % w) + 0.5) * T;
+        const cy = (((rot.from / w) | 0) + 0.5) * T;
+        p.moveTo(cx, cy);
+        p.lineTo(cx + DIRS[d][0] * T * 0.5, cy + DIRS[d][1] * T * 0.5);
+      }
       ctx.strokeStyle = C.erase;
       ctx.lineWidth = W * 1.15;
       ctx.stroke(p);
@@ -7430,7 +8163,7 @@ class RoadRenderer {
       // Отметки новых клеток (расход сегментов).
       ctx.fillStyle = 'rgba(255,255,255,0.9)';
       for (const t of b.path) {
-        if ((roads.kind[t] && !b.isRemoved(t)) || (rot && t === rot.tile)) continue;
+        if ((roads.kind[t] && !b.isRemoved(t)) || (rot && t === rot.tile && !rot.cost)) continue;
         const ter = map.terrain[t];
         ctx.beginPath();
         ctx.arc(((t % w) + 0.5) * T, (((t / w) | 0) + 0.5) * T, T * (ter === TERRAIN.LAND ? 0.06 : 0.09), 0, Math.PI * 2);
@@ -7497,14 +8230,14 @@ return { loadColor, RoadRenderer };
 })();
 
 // ==== src/render/renderer.js ====
-__mod[29] = (function () {
+__mod[30] = (function () {
 const { TILE, PALETTE } = __mod[0];
-const { Camera } = __mod[24];
-const { TerrainRenderer } = __mod[25];
-const { BuildingRenderer } = __mod[26];
-const { CarRenderer } = __mod[27];
-const { RoadRenderer } = __mod[28];
-const { clamp, TAU, lerp } = __mod[14];
+const { Camera } = __mod[25];
+const { TerrainRenderer } = __mod[26];
+const { BuildingRenderer } = __mod[27];
+const { CarRenderer } = __mod[28];
+const { RoadRenderer } = __mod[29];
+const { clamp, TAU, lerp } = __mod[15];
 // Главный рендерер мира: собирает слои (рельеф, дороги, машины, здания,
 // эффекты, интерфейс поверх карты) и управляет холстом и камерой.
 
@@ -7605,10 +8338,17 @@ class Renderer {
     if (game.builder) this.roadRenderer.drawPreview(ctx, game, time);
     if (tool && game.builder) this.roadRenderer.drawToolHints(ctx, game, tool, view, time);
 
-    this.carRenderer.draw(ctx, game.traffic.cars, [k, ox, oy], view);
+    this.carRenderer.draw(ctx, game.traffic.cars, [k, ox, oy], view, false);
     ctx.setTransform(k, 0, 0, k, ox, oy);
 
     this.buildingRenderer.draw(ctx, game, view, time);
+    // Шоссе и машины на них — над зданиями и обычными дорогами.
+    if (game.roads.highways.size) {
+      this.roadRenderer.drawHighways(ctx, game, view, time, this.settings);
+      this.carRenderer.draw(ctx, game.traffic.cars, [k, ox, oy], view, true);
+      ctx.setTransform(k, 0, 0, k, ox, oy);
+    }
+    if (game.builder) this.roadRenderer.drawHighwayPreview(ctx, game, time);
     this.drawFog(ctx, map, opts.dt || 0);
     game.effects.draw(ctx);
 
@@ -7727,7 +8467,7 @@ return { Renderer };
 })();
 
 // ==== src/input/mouse.js ====
-__mod[30] = (function () {
+__mod[31] = (function () {
 
 // Управление мышью: ЛКМ — инструмент, ПКМ — быстрое удаление,
 // СКМ или пробел + перетаскивание — перемещение карты, колесо — масштаб.
@@ -7819,7 +8559,7 @@ return { MouseInput };
 })();
 
 // ==== src/input/touch.js ====
-__mod[31] = (function () {
+__mod[32] = (function () {
 
 // Сенсорное управление: один палец — инструмент (с короткой задержкой,
 // чтобы распознать щипок), два пальца — масштаб и перемещение.
@@ -7967,9 +8707,9 @@ return { TouchInput };
 })();
 
 // ==== src/input/keyboard.js ====
-__mod[32] = (function () {
+__mod[33] = (function () {
 
-// Клавиатура: 1–8 — инструменты, пробел — пауза (удержание + мышь — перемещение),
+// Клавиатура: 1–9 — инструменты, пробел — пауза (удержание + мышь — перемещение),
 // стрелки/WASD — прокрутка, +/− — масштаб, F — скорость, Esc — меню паузы.
 
 class KeyboardInput {
@@ -8011,7 +8751,7 @@ class KeyboardInput {
       }
       return;
     }
-    if (/^[1-8]$/.test(key)) {
+    if (/^[1-9]$/.test(key)) {
       t.onKey('tool', Number(key));
       return;
     }
@@ -8063,10 +8803,10 @@ return { KeyboardInput };
 })();
 
 // ==== src/input/inputManager.js ====
-__mod[33] = (function () {
-const { MouseInput } = __mod[30];
-const { TouchInput } = __mod[31];
-const { KeyboardInput } = __mod[32];
+__mod[34] = (function () {
+const { MouseInput } = __mod[31];
+const { TouchInput } = __mod[32];
+const { KeyboardInput } = __mod[33];
 // Единая точка ввода: распределяет Pointer Events между мышью и касаниями.
 // target — объект приложения с методами toolBegin/toolMove/toolEnd/toolCancel,
 // pan, zoom, hover, tapAlert, currentTool, inputEnabled, onKey.
@@ -8123,7 +8863,7 @@ return { InputManager };
 })();
 
 // ==== src/systems/audio.js ====
-__mod[34] = (function () {
+__mod[35] = (function () {
 
 // Звук: все эффекты и музыка синтезируются через Web Audio API — никаких
 // внешних файлов и лицензионных ограничений. Музыка — спокойный
@@ -8420,7 +9160,7 @@ return { AudioManager };
 })();
 
 // ==== src/systems/save.js ====
-__mod[35] = (function () {
+__mod[36] = (function () {
 const { SAVE_VERSION, DIFFICULTY } = __mod[0];
 const { MAPS } = __mod[5];
 const { hashString } = __mod[2];
@@ -8636,7 +9376,7 @@ return { DEFAULT_SETTINGS, loadSettings, saveSettings, loadProgress, saveProgres
 })();
 
 // ==== src/ui/icons.js ====
-__mod[36] = (function () {
+__mod[37] = (function () {
 
 // Собственные SVG-иконки интерфейса (24×24, обводка currentColor).
 
@@ -8651,6 +9391,7 @@ const ICONS = {
   tunnel: svg('<path d="M2 20l7-13 3 5 3-4 7 12z"/><path d="M9.5 20v-3a2.5 2.5 0 0 1 5 0v3" fill="currentColor"/>'),
   signal: svg('<rect x="8" y="2.5" width="8" height="15" rx="3"/><circle cx="12" cy="6.5" r="1.4" fill="currentColor"/><circle cx="12" cy="10" r="1.4" fill="currentColor"/><circle cx="12" cy="13.5" r="1.4" fill="currentColor"/><path d="M12 17.5V22"/>'),
   roundabout: svg('<circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>'),
+  highway: svg('<path d="M2 8.5c6 0 8 1.5 10 1.5s4-1.5 10-1.5" stroke-width="4.2"/><path d="M2 8.5c6 0 8 1.5 10 1.5s4-1.5 10-1.5" stroke="#fff" stroke-width="1" stroke-dasharray="1.6 2"/><path d="M6.5 12v8M17.5 12v8M12 12.5v7.5" stroke-width="2.2"/>'),
   pan: svg('<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>'),
   pause: svg('<rect x="6" y="4.5" width="4" height="15" rx="1.2" fill="currentColor" stroke="none"/><rect x="14" y="4.5" width="4" height="15" rx="1.2" fill="currentColor" stroke="none"/>'),
   play: svg('<path d="M7 4.5l12 7.5-12 7.5z" fill="currentColor" stroke="none"/>'),
@@ -8695,8 +9436,8 @@ return { ICONS, icon, LOGO_MARK };
 })();
 
 // ==== src/ui/dialogs.js ====
-__mod[37] = (function () {
-const { icon } = __mod[36];
+__mod[38] = (function () {
+const { icon } = __mod[37];
 // Модальные окна, подтверждения и всплывающие уведомления.
 
 
@@ -8825,11 +9566,11 @@ return { escapeHtml, Dialogs };
 })();
 
 // ==== src/ui/hud.js ====
-__mod[38] = (function () {
-const { icon } = __mod[36];
+__mod[39] = (function () {
+const { icon } = __mod[37];
 const { DAY_NAMES } = __mod[0];
-const { formatNumber, clamp } = __mod[14];
-const { loadColor } = __mod[28];
+const { formatNumber, clamp } = __mod[15];
+const { loadColor } = __mod[29];
 // Игровой HUD: очки, рекорд, поездки, неделя/день, загруженность, цель,
 // кнопки паузы, скорости и меню.
 
@@ -8967,8 +9708,8 @@ return { Hud };
 })();
 
 // ==== src/ui/tools.js ====
-__mod[39] = (function () {
-const { icon } = __mod[36];
+__mod[40] = (function () {
+const { icon } = __mod[37];
 const { TOOLS } = __mod[0];
 // Панель инструментов: выбор, счётчики ресурсов, блокировки, подсказки,
 // контекстная панель перестройки.
@@ -9007,6 +9748,7 @@ class Toolbar {
     this.buttons.clear();
     this.cache.clear();
     const tools = game.progression.availableTools();
+    this.root.classList.toggle('many', tools.length > 8);
     for (const t of tools) {
       const btn = document.createElement('button');
       btn.className = 'tool';
@@ -9133,8 +9875,8 @@ return { Toolbar };
 })();
 
 // ==== src/ui/settings.js ====
-__mod[40] = (function () {
-const { icon } = __mod[36];
+__mod[41] = (function () {
+const { icon } = __mod[37];
 // Панель настроек: громкость, отображение, вибрация, качество, сброс прогресса.
 
 
@@ -9234,16 +9976,16 @@ return { settingsHtml, bindSettings };
 })();
 
 // ==== src/ui/menu.js ====
-__mod[41] = (function () {
-const { icon, LOGO_MARK } = __mod[36];
-const { settingsHtml, bindSettings } = __mod[40];
-const { escapeHtml } = __mod[37];
+__mod[42] = (function () {
+const { icon, LOGO_MARK } = __mod[37];
+const { settingsHtml, bindSettings } = __mod[41];
+const { escapeHtml } = __mod[38];
 const { MAPS } = __mod[5];
 const { GameMap } = __mod[6];
-const { TerrainRenderer } = __mod[25];
+const { TerrainRenderer } = __mod[26];
 const { DIFFICULTY, DIFFICULTY_ORDER, PALETTE, VERSION } = __mod[0];
-const { bestScore, isMapUnlocked } = __mod[35];
-const { formatNumber, formatTime } = __mod[14];
+const { bestScore, isMapUnlocked } = __mod[36];
+const { formatNumber, formatTime } = __mod[15];
 // Главное меню и его разделы: выбор карты, рекорды, настройки, «Как играть».
 
 
@@ -9450,8 +10192,13 @@ class Menu {
         <section>
           <h3>${icon('road', 'sm')} Дороги</h3>
           <p>Зажмите палец или кнопку мыши и ведите по карте. Дорога соединяется с соседними автоматически, по диагонали тоже. Ведите назад — отмените последние клетки. Каждая клетка расходует сегмент; удаление возвращает его.</p>
-          <p>Начните от домика и потяните в нужную сторону — домик бесплатно повернётся подъездом туда, куда вы строите. Поворачиваются дома, к которым ещё не подведена дорога.</p>
+          <p>Начните от домика и потяните в нужную сторону — домик повернётся подъездом туда, куда вы строите. Если к старому подъезду уже подведена дорога, она останется, а новый подъезд стоит один сегмент.</p>
           <p>Мосты и тоннели ставятся сами, когда вы тянете дорогу через воду или горы (если они есть в запасе), — или отдельными инструментами по прямой.</p>
+        </section>
+        <section>
+          <h3>${icon('highway', 'sm')} Шоссе</h3>
+          <p>С 4-й недели открывается шоссе — скоростная эстакада. Зажмите на суше, дороге или домике и тяните к другой точке в 3–14 клетках: шоссе пройдёт над водой, горами, домами и дорогами. Съезды только на концах, машины едут по нему почти вдвое быстрее. Пустой конец стоит сегмент дороги.</p>
+          <p>Чтобы снести шоссе, проведите удалением по эстакаде или по её съезду — шоссе вернётся в запас.</p>
         </section>
         <section>
           <h3>${icon('roundabout', 'sm')} Перекрёстки</h3>
@@ -9545,11 +10292,11 @@ return { Menu };
 })();
 
 // ==== src/ui/results.js ====
-__mod[42] = (function () {
-const { icon } = __mod[36];
+__mod[43] = (function () {
+const { icon } = __mod[37];
 const { DIFFICULTY, PALETTE } = __mod[0];
-const { formatNumber, formatTime, plural } = __mod[14];
-const { escapeHtml } = __mod[37];
+const { formatNumber, formatTime, plural } = __mod[15];
+const { escapeHtml } = __mod[38];
 // Экран результатов партии.
 
 
@@ -9610,23 +10357,23 @@ return { showResults };
 })();
 
 // ==== src/main.js ====
-__mod[43] = (function () {
+__mod[44] = (function () {
 const { TILE, TOOLS, PALETTE, RESOURCE_NAMES, DIFFICULTY } = __mod[0];
-const { Game } = __mod[23];
-const { Renderer } = __mod[29];
-const { InputManager } = __mod[33];
-const { AudioManager } = __mod[34];
-const { loadSettings, saveSettings, loadProgress, saveProgress, bestScore, recordResult, saveGame, loadGame, hasSavedGame, clearGame, resetAll, DEFAULT_SETTINGS } = __mod[35];
-const { Dialogs, escapeHtml } = __mod[37];
-const { Hud } = __mod[38];
-const { Toolbar } = __mod[39];
-const { Menu } = __mod[41];
-const { settingsHtml, bindSettings } = __mod[40];
-const { showResults } = __mod[42];
-const { icon } = __mod[36];
+const { Game } = __mod[24];
+const { Renderer } = __mod[30];
+const { InputManager } = __mod[34];
+const { AudioManager } = __mod[35];
+const { loadSettings, saveSettings, loadProgress, saveProgress, bestScore, recordResult, saveGame, loadGame, hasSavedGame, clearGame, resetAll, DEFAULT_SETTINGS } = __mod[36];
+const { Dialogs, escapeHtml } = __mod[38];
+const { Hud } = __mod[39];
+const { Toolbar } = __mod[40];
+const { Menu } = __mod[42];
+const { settingsHtml, bindSettings } = __mod[41];
+const { showResults } = __mod[43];
+const { icon } = __mod[37];
 const { getMapDef } = __mod[5];
 const { REWARD_OPTIONS } = __mod[0];
-const { plural, formatNumber, clamp } = __mod[14];
+const { plural, formatNumber, clamp } = __mod[15];
 // Точка входа: приложение CITY ROUTES. Управляет экранами, игровым циклом,
 // вводом, сохранениями, звуком и интерфейсом.
 
@@ -9884,7 +10631,7 @@ class App {
     const cards = reward.options.map((id) => {
       const o = REWARD_OPTIONS.find((r) => r.id === id);
       if (!o) return '';
-      const ic = { roads: 'road', bridges: 'bridge', tunnels: 'tunnel', signals: 'signal', roundabout: 'roundabout', mixed: 'bridge' }[o.id] || 'star';
+      const ic = { roads: 'road', bridges: 'bridge', tunnels: 'tunnel', signals: 'signal', roundabout: 'roundabout', highway: 'highway', mixed: 'bridge' }[o.id] || 'star';
       return `<button class="reward-card" data-reward="${o.id}">${icon(ic)}<b>${o.title}</b><span>${o.desc}</span></button>`;
     }).join('');
     const pick = (id) => {

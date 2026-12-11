@@ -59,7 +59,8 @@ export class PathFinder {
     const { g, seen, closed, prev, heap } = this;
     const gx = roads.nodeX[goal];
     const gy = roads.nodeY[goal];
-    const invSpeed = 1 / SIM.maxSpeed;
+    // С шоссе машины едут быстрее обычного — эвристика должна это учитывать.
+    const invSpeed = 1 / (SIM.maxSpeed * (roads.highways.size ? SIM.highwaySpeed : 1));
     heap.clear();
     g[start] = 0;
     seen[start] = stamp;
@@ -67,6 +68,8 @@ export class PathFinder {
     heap.push(start, Math.hypot(roads.nodeX[start] - gx, roads.nodeY[start] - gy) * invSpeed);
     const conn = roads.conn;
     const link = roads.link;
+    const hwMask = roads.hwMask;
+    const hwAt = roads.hwAt;
     const offs = roads.grid.offsets;
     let expanded = 0;
     while (heap.size) {
@@ -101,6 +104,14 @@ export class PathFinder {
         }
       }
       if (link[node] >= 0) visit(N + link[node], 1);
+      const hm = hwMask[node];
+      if (hm) {
+        for (let d = 0; d < 8; d++) {
+          if (!((hm >> d) & 1)) continue;
+          const h = hwAt.get(node * 8 + d);
+          if (h) visit(h.a === node ? h.b : h.a, h.len / SIM.highwaySpeed);
+        }
+      }
     }
     return null;
   }
@@ -120,7 +131,7 @@ export class PathFinder {
     for (let k = from; k < route.length - 1; k++) {
       const a = route[k];
       const b = route[k + 1];
-      cost += this.edgeCost(a, b, this.roads.edgeLength(a, b), dynamic);
+      cost += this.edgeCost(a, b, this.roads.edgeTravelLength(a, b), dynamic);
     }
     return cost;
   }
@@ -146,6 +157,8 @@ export class PathFinder {
     heap.push(source, 0);
     const conn = roads.conn;
     const link = roads.link;
+    const hwMask = roads.hwMask;
+    const hwAt = roads.hwAt;
     const offs = roads.grid.offsets;
     const buildings = this.traffic.game.buildings;
     while (heap.size) {
@@ -180,6 +193,14 @@ export class PathFinder {
         }
       }
       if (link[node] >= 0) visit(N + link[node], 1);
+      const hm = hwMask[node];
+      if (hm) {
+        for (let d = 0; d < 8; d++) {
+          if (!((hm >> d) & 1)) continue;
+          const h = hwAt.get(node * 8 + d);
+          if (h) visit(h.a === node ? h.b : h.a, h.len / SIM.highwaySpeed);
+        }
+      }
     }
     const tree = { version: roads.version, houses, prev, source };
     this.trees.set(dest.index, tree);

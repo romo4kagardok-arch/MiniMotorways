@@ -1,7 +1,7 @@
 // Игровая партия: связывает карту, дороги, здания, транспорт, экономику
 // и прогрессию. Не знает о DOM — общается с приложением через события
 // и объект ui (уведомления, окна наград и т. п.).
-import { DIFFICULTY, PALETTE, SIM, TERRAIN, DIRS, ORTHO_DIRS } from './config.js';
+import { DIFFICULTY, PALETTE, SIM, TERRAIN, DIRS, ORTHO_DIRS, opposite } from './config.js';
 import { GameMap } from './map/map.js';
 import { getMapDef, DEMO_MAP } from './map/mapDefs.js';
 import { RoadManager, KIND } from './roads/roadManager.js';
@@ -154,6 +154,14 @@ export class Game {
     this.stats.built += info.placed;
     if (info.placed > 0 || info.rebuilt) this.sfx('build');
     this.events.emit('built', info);
+  }
+
+  onHighwayBuilt(hw, placed) {
+    this.stats.built += placed;
+    const w = this.map.w;
+    for (const t of [hw.a, hw.b]) this.effects.ripple((t % w) + 0.5, Math.floor(t / w) + 0.5, '#2B2F36', 1);
+    this.sfx('build');
+    this.events.emit('built', { placed: placed || 1, highway: true });
   }
 
   onHouseRotated(house) {
@@ -492,6 +500,8 @@ export class Game {
         if (ter === TERRAIN.RESERVE) continue;
         if (roads.link[n] >= 0 && n !== to) continue;
         const connected = roads.kind[cur] && roads.kind[n] && roads.hasConn(cur, d);
+        // Направления съездов шоссе заняты.
+        if (!connected && (((roads.hwMask[cur] >> d) & 1) || ((roads.hwMask[n] >> opposite(d)) & 1))) continue;
         // Существующие пролёты — только по их собственным соединениям.
         if ((roads.span[n] >= 0 || roads.span[cur] >= 0) && !connected) continue;
         if ((d & 1) && !connected) {

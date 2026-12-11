@@ -1,13 +1,13 @@
 // Строительные ресурсы игрока.
 import { Emitter } from '../utils/events.js';
 
-export const RESOURCE_KEYS = ['roads', 'bridges', 'tunnels', 'signals', 'roundabouts'];
+export const RESOURCE_KEYS = ['roads', 'bridges', 'tunnels', 'signals', 'roundabouts', 'highways'];
 
 export class Resources {
   constructor(initial = {}) {
     this.events = new Emitter();
-    this.values = { roads: 0, bridges: 0, tunnels: 0, signals: 0, roundabouts: 0 };
-    this.spent = { roads: 0, bridges: 0, tunnels: 0, signals: 0, roundabouts: 0 };
+    this.values = Object.fromEntries(RESOURCE_KEYS.map((k) => [k, 0]));
+    this.spent = Object.fromEntries(RESOURCE_KEYS.map((k) => [k, 0]));
     this.add(initial, true);
   }
 

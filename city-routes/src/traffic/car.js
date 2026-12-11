@@ -51,6 +51,8 @@ export class Car {
     this.ringNode = -1;
     this.ringAngle = 0;
     this.inTunnel = false;
+    /** Машина на эстакаде шоссе (рисуется поверх зданий). */
+    this.elevated = false;
     this.braking = false;
     this.honkT = 0;
   }
