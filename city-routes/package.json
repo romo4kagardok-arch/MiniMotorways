@@ -6,6 +6,7 @@
   "type": "module",
   "scripts": {
     "start": "python3 -m http.server 8080",
+    "build": "node tools/build-html.mjs",
     "check": "node tests/sim.test.js"
   }
 }
