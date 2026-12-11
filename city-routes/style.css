@@ -448,6 +448,7 @@ body.in-menu #game-ui { display: none; }
   text-align: center;
   box-shadow: 0 0 0 2px #fff;
 }
+.tool-count.inf { font-size: 17px; line-height: 19px; padding: 0 4px; }
 .tool.selected .tool-count { background: #fff; color: var(--ink); box-shadow: 0 0 0 2px var(--ink); }
 .tool.empty .tool-count { background: var(--danger); color: #fff; }
 .tool-count.bump { animation: bump 0.5s ease; }
@@ -690,6 +691,7 @@ body.layout-compact #toolbar.many .tool-name { font-size: 9.5px; letter-spacing:
 body.layout-compact .tool-name .full { display: none; }
 body.layout-compact .tool-name .short { display: inline; }
 body.layout-compact .tool-count { top: 2px; right: 2px; min-width: 19px; height: 18px; line-height: 18px; font-size: 11px; padding: 0 4px; }
+body.layout-compact .tool-count.inf { font-size: 15px; line-height: 17px; padding: 0 3px; }
 body.layout-compact #context-panel { bottom: calc(82px + var(--sab)); }
 
 /* --- Альбомная ориентация телефона: панель справа ---------------------------------- */

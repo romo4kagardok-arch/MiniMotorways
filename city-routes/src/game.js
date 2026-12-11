@@ -47,7 +47,7 @@ export class Game {
       roads: this.difficulty.startRoads,
       bridges: this.mapDef.start.bridges || 0,
       tunnels: this.mapDef.start.tunnels || 0,
-    });
+    }, { infinite: !this.demo && !!this.difficulty.infinite });
     this.economy = new Economy(this, this.difficulty);
     this.progression = new Progression(this);
     this.traffic = new TrafficManager(this);
@@ -206,6 +206,14 @@ export class Game {
     this.sfx('reward');
     if (this.ui && this.ui.onWeekEnd) this.ui.onWeekEnd(reward);
     else this.chooseReward(reward.options[0]);
+  }
+
+  /** Новая неделя без выбора награды (бесконечный запас — награды не нужны). */
+  onNewWeek(week) {
+    if (this.demo) return;
+    this.sfx('reward');
+    this.notify(`Неделя ${week}: город растёт`, 'info', 'week');
+    this.events.emit('week', week);
   }
 
   chooseReward(id) {

@@ -199,7 +199,7 @@ export class Progression {
     if (this.time >= this.nextWeekAt && !this.pendingReward) {
       this.week++;
       this.nextWeekAt += this.weekLen;
-      this.game.resources.add({ roads: diff.weeklyRoads });
+      if (!this.game.resources.infinite) this.game.resources.add({ roads: diff.weeklyRoads });
       const unlocked = [];
       for (const t of this.availableTools()) {
         if (t.unlockWeek === this.week && !this.unlockedTools.has(t.id)) {
@@ -208,8 +208,13 @@ export class Progression {
           this.grantToolStock(t.id);
         }
       }
-      this.pendingReward = { week: this.week, options: this.makeRewardOptions(), unlocked: unlocked.map((t) => t.id) };
-      this.game.onWeekEnd(this.pendingReward);
+      if (this.game.resources.infinite) {
+        // Предметы и так бесконечны — неделя идёт без окна наград.
+        this.game.onNewWeek(this.week);
+      } else {
+        this.pendingReward = { week: this.week, options: this.makeRewardOptions(), unlocked: unlocked.map((t) => t.id) };
+        this.game.onWeekEnd(this.pendingReward);
+      }
     }
 
     // Появление зданий.
@@ -362,7 +367,7 @@ export class Progression {
   checkGoals() {
     const goal = this.currentGoal();
     if (this.game.economy.trips >= goal.trips) {
-      const reward = this.adaptReward(goal.reward);
+      const reward = this.game.resources.infinite ? {} : this.adaptReward(goal.reward);
       this.goalIndex++;
       this.game.resources.add(reward);
       this.game.onGoalReached(goal, reward);

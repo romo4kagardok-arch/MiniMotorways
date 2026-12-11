@@ -462,6 +462,7 @@ body.in-menu #game-ui { display: none; }
   text-align: center;
   box-shadow: 0 0 0 2px #fff;
 }
+.tool-count.inf { font-size: 17px; line-height: 19px; padding: 0 4px; }
 .tool.selected .tool-count { background: #fff; color: var(--ink); box-shadow: 0 0 0 2px var(--ink); }
 .tool.empty .tool-count { background: var(--danger); color: #fff; }
 .tool-count.bump { animation: bump 0.5s ease; }
@@ -704,6 +705,7 @@ body.layout-compact #toolbar.many .tool-name { font-size: 9.5px; letter-spacing:
 body.layout-compact .tool-name .full { display: none; }
 body.layout-compact .tool-name .short { display: inline; }
 body.layout-compact .tool-count { top: 2px; right: 2px; min-width: 19px; height: 18px; line-height: 18px; font-size: 11px; padding: 0 4px; }
+body.layout-compact .tool-count.inf { font-size: 15px; line-height: 17px; padding: 0 3px; }
 body.layout-compact #context-panel { bottom: calc(82px + var(--sab)); }
 
 /* --- Альбомная ориентация телефона: панель справа ---------------------------------- */
@@ -936,12 +938,14 @@ const DIFFICULTY = {
     scoreMul: 1.35, gameOver: true, weekLength: 65,
   },
   endless: {
-    id: 'endless', name: 'Бесконечный', desc: 'Без поражения: перегрузка лишь отнимает очки. Все карты и инструменты открыты сразу.',
+    id: 'endless', name: 'Бесконечный', desc: 'Без поражения: перегрузка лишь отнимает очки. Все карты и инструменты открыты, предметы не заканчиваются.',
     startRoads: 44, weeklyRoads: 13, pinStart: 8.5, pinMin: 3.4, rampMinutes: 24,
     overloadPins: 6, overloadTime: 50, houseEvery: 10, destEvery: 72, colorEvery: 180,
     scoreMul: 1, gameOver: false, weekLength: 75,
     /** Все карты и инструменты доступны с первой минуты. */
     unlockAll: true,
+    /** Бесконечный запас всех предметов: дорог, мостов, тоннелей, светофоров, колец, шоссе. */
+    infinite: true,
   },
 };
 
@@ -5503,14 +5507,20 @@ const { Emitter } = __mod[7];
 const RESOURCE_KEYS = ['roads', 'bridges', 'tunnels', 'signals', 'roundabouts', 'highways'];
 
 class Resources {
-  constructor(initial = {}) {
+  /**
+   * infinite — бесконечный запас (бесконечный режим): get() даёт Infinity,
+   * траты только учитываются в статистике, сам запас не меняется.
+   */
+  constructor(initial = {}, { infinite = false } = {}) {
     this.events = new Emitter();
+    this.infinite = infinite;
     this.values = Object.fromEntries(RESOURCE_KEYS.map((k) => [k, 0]));
     this.spent = Object.fromEntries(RESOURCE_KEYS.map((k) => [k, 0]));
     this.add(initial, true);
   }
 
   get(key) {
+    if (this.infinite && key in this.values) return Infinity;
     return this.values[key] || 0;
   }
 
@@ -5523,7 +5533,7 @@ class Resources {
     for (const k in cost) {
       const n = cost[k] || 0;
       if (!n || !(k in this.values)) continue;
-      this.values[k] = Math.max(0, this.values[k] - n);
+      if (!this.infinite) this.values[k] = Math.max(0, this.values[k] - n);
       this.spent[k] += n;
     }
     this.events.emit('change', this.values);
@@ -5850,7 +5860,7 @@ class Progression {
     if (this.time >= this.nextWeekAt && !this.pendingReward) {
       this.week++;
       this.nextWeekAt += this.weekLen;
-      this.game.resources.add({ roads: diff.weeklyRoads });
+      if (!this.game.resources.infinite) this.game.resources.add({ roads: diff.weeklyRoads });
       const unlocked = [];
       for (const t of this.availableTools()) {
         if (t.unlockWeek === this.week && !this.unlockedTools.has(t.id)) {
@@ -5859,8 +5869,13 @@ class Progression {
           this.grantToolStock(t.id);
         }
       }
-      this.pendingReward = { week: this.week, options: this.makeRewardOptions(), unlocked: unlocked.map((t) => t.id) };
-      this.game.onWeekEnd(this.pendingReward);
+      if (this.game.resources.infinite) {
+        // Предметы и так бесконечны — неделя идёт без окна наград.
+        this.game.onNewWeek(this.week);
+      } else {
+        this.pendingReward = { week: this.week, options: this.makeRewardOptions(), unlocked: unlocked.map((t) => t.id) };
+        this.game.onWeekEnd(this.pendingReward);
+      }
     }
 
     // Появление зданий.
@@ -6013,7 +6028,7 @@ class Progression {
   checkGoals() {
     const goal = this.currentGoal();
     if (this.game.economy.trips >= goal.trips) {
-      const reward = this.adaptReward(goal.reward);
+      const reward = this.game.resources.infinite ? {} : this.adaptReward(goal.reward);
       this.goalIndex++;
       this.game.resources.add(reward);
       this.game.onGoalReached(goal, reward);
@@ -6192,7 +6207,7 @@ class Game {
       roads: this.difficulty.startRoads,
       bridges: this.mapDef.start.bridges || 0,
       tunnels: this.mapDef.start.tunnels || 0,
-    });
+    }, { infinite: !this.demo && !!this.difficulty.infinite });
     this.economy = new Economy(this, this.difficulty);
     this.progression = new Progression(this);
     this.traffic = new TrafficManager(this);
@@ -6351,6 +6366,14 @@ class Game {
     this.sfx('reward');
     if (this.ui && this.ui.onWeekEnd) this.ui.onWeekEnd(reward);
     else this.chooseReward(reward.options[0]);
+  }
+
+  /** Новая неделя без выбора награды (бесконечный запас — награды не нужны). */
+  onNewWeek(week) {
+    if (this.demo) return;
+    this.sfx('reward');
+    this.notify(`Неделя ${week}: город растёт`, 'info', 'week');
+    this.events.emit('week', week);
   }
 
   chooseReward(id) {
@@ -9729,6 +9752,9 @@ const { TOOLS } = __mod[0];
 
 
 
+/** Число в запасе; бесконечный запас — знак ∞. */
+const fmtCount = (n) => (n === Infinity ? '∞' : String(n));
+
 class Toolbar {
   constructor(app) {
     this.app = app;
@@ -9819,7 +9845,7 @@ class Toolbar {
     if (!g) return;
     const locked = !g.progression.isToolUnlocked(t.id);
     let res = '';
-    if (t.resource) res = `<div class="tip-res">В запасе: <b>${g.resources.get(t.resource)}</b></div>`;
+    if (t.resource) res = `<div class="tip-res">В запасе: <b>${fmtCount(g.resources.get(t.resource))}</b></div>`;
     const lock = locked ? `<div class="tip-lock">${icon('lock', 'xs')} Откроется на неделе ${t.unlockWeek}</div>` : '';
     this.tip.innerHTML = `<div class="tip-title">${icon(t.id, 'sm')}<b>${t.name}</b><kbd>${t.key}</kbd></div><p>${t.hint}</p>${res}${lock}`;
     this.tip.classList.add('show');
@@ -9859,7 +9885,8 @@ class Toolbar {
       b.btn.classList.toggle('locked', locked);
       b.btn.classList.toggle('selected', selected === id);
       b.btn.classList.toggle('empty', count === 0);
-      b.count.textContent = count >= 0 ? String(count) : '';
+      b.count.textContent = count >= 0 ? fmtCount(count) : '';
+      b.count.classList.toggle('inf', count === Infinity);
       b.count.classList.toggle('hidden', count < 0 || locked);
       if (prev) {
         const prevCount = Number(prev.split('|')[1]);
@@ -10212,7 +10239,7 @@ class Menu {
           <h3>${icon('goal', 'sm')} Цель</h3>
           <p>Маленькие домики ${dot(0)}${dot(1)}${dot(2)} отправляют машины к большим зданиям <b>своего цвета</b>. Над зданием появляются заказы — точки. Соедините дома и здания дорогами, чтобы машины успевали их выполнять.</p>
           <p>Если у здания копится слишком много заказов, вокруг него запускается таймер. Не успели — партия окончена (в бесконечном режиме — штраф).</p>
-          <p>В бесконечном режиме все карты и инструменты открыты сразу, вместе со стартовым запасом светофоров, колец и шоссе.</p>
+          <p>В бесконечном режиме все карты и инструменты открыты сразу, а дороги, мосты, тоннели, светофоры, кольца и шоссе не заканчиваются (∞) — поэтому недельных наград нет, стройте сколько хотите.</p>
         </section>
         <section>
           <h3>${icon('road', 'sm')} Дороги</h3>

@@ -3,6 +3,9 @@
 import { icon } from './icons.js';
 import { TOOLS } from '../config.js';
 
+/** Число в запасе; бесконечный запас — знак ∞. */
+const fmtCount = (n) => (n === Infinity ? '∞' : String(n));
+
 export class Toolbar {
   constructor(app) {
     this.app = app;
@@ -93,7 +96,7 @@ export class Toolbar {
     if (!g) return;
     const locked = !g.progression.isToolUnlocked(t.id);
     let res = '';
-    if (t.resource) res = `<div class="tip-res">В запасе: <b>${g.resources.get(t.resource)}</b></div>`;
+    if (t.resource) res = `<div class="tip-res">В запасе: <b>${fmtCount(g.resources.get(t.resource))}</b></div>`;
     const lock = locked ? `<div class="tip-lock">${icon('lock', 'xs')} Откроется на неделе ${t.unlockWeek}</div>` : '';
     this.tip.innerHTML = `<div class="tip-title">${icon(t.id, 'sm')}<b>${t.name}</b><kbd>${t.key}</kbd></div><p>${t.hint}</p>${res}${lock}`;
     this.tip.classList.add('show');
@@ -133,7 +136,8 @@ export class Toolbar {
       b.btn.classList.toggle('locked', locked);
       b.btn.classList.toggle('selected', selected === id);
       b.btn.classList.toggle('empty', count === 0);
-      b.count.textContent = count >= 0 ? String(count) : '';
+      b.count.textContent = count >= 0 ? fmtCount(count) : '';
+      b.count.classList.toggle('inf', count === Infinity);
       b.count.classList.toggle('hidden', count < 0 || locked);
       if (prev) {
         const prevCount = Number(prev.split('|')[1]);
