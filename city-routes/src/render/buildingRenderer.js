@@ -1,6 +1,6 @@
 // Отрисовка зданий: дома с двускатной крышей и пять типов объектов
 // назначения с собственными силуэтами, парковкой, заказами и таймером перегрузки.
-import { TILE, PALETTE } from '../config.js';
+import { TILE, PALETTE, SIM, ROAD_STYLE } from '../config.js';
 import { easeOutBack, clamp, TAU, mixColor } from '../utils/math.js';
 
 function rr(ctx, x, y, w, h, r) {
@@ -32,6 +32,7 @@ export class BuildingRenderer {
   draw(ctx, game, view, time) {
     const T = TILE;
     for (const b of game.buildings.list) {
+      if (b.removed) continue;
       if (b.x + b.w < view.x0 - 1 || b.x > view.x1 + 1 || b.y + b.h < view.y0 - 2 || b.y > view.y1 + 1) continue;
       const age = time - b.spawnRealTime;
       const s = age < 0.6 ? Math.max(0.01, easeOutBack(clamp(age / 0.6, 0, 1))) : 1;
@@ -45,6 +46,103 @@ export class BuildingRenderer {
       if (d.x + d.w < view.x0 - 2 || d.x > view.x1 + 2 || d.y + d.h < view.y0 - 2 || d.y > view.y1 + 2) continue;
       this.drawPins(ctx, d, T, time, game.difficulty);
     }
+  }
+
+  /**
+   * Песочница: призрак здания на месте будущей постановки (с подъездом)
+   * или красная рамка, если поставить нельзя; подсветка здания под удалением.
+   */
+  drawPlacement(ctx, game, time, tool) {
+    const b = game.builder;
+    if (!b || !game.progression.manual) return;
+    const T = TILE;
+    let plan = null;
+    if (b.mode === 'place') plan = b.placePlan;
+    else if (tool === 'place' && !b.active && b.hoverPt) {
+      const t = b.tileAt(b.hoverPt.x, b.hoverPt.y);
+      if (t >= 0 && game.map.building[t] >= 0) {
+        this.drawRemoveMark(ctx, game.buildings.list[game.map.building[t]], T, time, 0.55);
+        return;
+      }
+      plan = b.planPlacement(b.hoverPt.x, b.hoverPt.y);
+    }
+    if (b.mode === 'placeRemove' && b.placeTarget >= 0) {
+      this.drawRemoveMark(ctx, game.buildings.list[b.placeTarget], T, time, 1);
+      return;
+    }
+    if ((b.mode === 'erase') && b.placeTarget >= 0 && !b.moved) {
+      this.drawRemoveMark(ctx, game.buildings.list[b.placeTarget], T, time, 1);
+    }
+    if (!plan) return;
+    const active = b.mode === 'place';
+    if (plan.place) {
+      const p = plan.place;
+      const ghost = {
+        kind: plan.kind, color: plan.color, x: p.x, y: p.y, w: p.w, h: p.h, doorDir: p.doorDir,
+        slots: SIM.destinationSlots, parked: [], overload: 0, carsTotal: SIM.carsPerHouse, idle: SIM.carsPerHouse,
+      };
+      const w = game.map.w;
+      // Подъезд: отрезок дороги от двери до клетки подъезда.
+      const dx = ((p.doorTile % w) + 0.5) * T;
+      const dy = (((p.doorTile / w) | 0) + 0.5) * T;
+      const ex = ((p.driveway % w) + 0.5) * T;
+      const ey = (((p.driveway / w) | 0) + 0.5) * T;
+      ctx.save();
+      ctx.globalAlpha = active ? 0.75 : 0.45;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = '#5C606C';
+      ctx.lineWidth = ROAD_STYLE.width * T;
+      ctx.beginPath();
+      ctx.moveTo((dx + ex) / 2, (dy + ey) / 2);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      if (plan.kind === 'house') this.drawHouse(ctx, ghost, 1, T, doorRotation(p.doorDir));
+      else this.drawDestination(ctx, ghost, 1, T, time, game);
+      ctx.restore();
+      if (active) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(59,125,221,0.9)';
+        ctx.lineWidth = T * 0.06;
+        ctx.setLineDash([T * 0.14, T * 0.1]);
+        ctx.lineDashOffset = -time * T * 0.6;
+        rr(ctx, p.x * T + 2, p.y * T + 2, p.w * T - 4, p.h * T - 4, T * 0.16);
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else {
+      const x = plan.x * T;
+      const y = plan.y * T;
+      const s = plan.size * T;
+      ctx.save();
+      ctx.globalAlpha = active ? 1 : 0.6;
+      ctx.strokeStyle = '#E2553C';
+      ctx.fillStyle = 'rgba(226,85,60,0.12)';
+      ctx.lineWidth = T * 0.06;
+      rr(ctx, x + 3, y + 3, s - 6, s - 6, T * 0.14);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x + s * 0.32, y + s * 0.32);
+      ctx.lineTo(x + s * 0.68, y + s * 0.68);
+      ctx.moveTo(x + s * 0.68, y + s * 0.32);
+      ctx.lineTo(x + s * 0.32, y + s * 0.68);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  drawRemoveMark(ctx, bld, T, time, alpha) {
+    if (!bld || bld.removed) return;
+    const pulse = 0.5 + 0.5 * Math.sin(time * 6);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = '#E2553C';
+    ctx.fillStyle = `rgba(226,85,60,${0.12 + pulse * 0.1})`;
+    ctx.lineWidth = T * 0.07;
+    rr(ctx, bld.x * T - 3, bld.y * T - 3, bld.w * T + 6, bld.h * T + 6, T * 0.2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
 
   /** Угол дома с плавным доворотом к нужному направлению подъезда. */

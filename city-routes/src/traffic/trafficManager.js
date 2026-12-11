@@ -579,7 +579,7 @@ export class TrafficManager {
   }
 
   /** Убирает машину с карты (дорогу снесли, глухая пробка). Машина возвращается в гараж дома. */
-  vanish(car, withEffect = true) {
+  vanish(car, withEffect = true, count = true) {
     if (car.removed) return;
     if (car.lane) {
       const i = car.lane.cars.indexOf(car);
@@ -599,7 +599,7 @@ export class TrafficManager {
     car.house.carsOut = Math.max(0, car.house.carsOut - 1);
     car.removed = true;
     this.needsCompact = true;
-    this.stats.vanished++;
+    if (count) this.stats.vanished++;
     if (withEffect) this.events.emit('carVanish', car);
   }
 

@@ -54,8 +54,29 @@ export class Progression {
     return TOOLS.filter((t) => {
       if (t.requires === 'water' && !map.hasWater) return false;
       if (t.requires === 'mountain' && !map.hasMountains) return false;
+      if (t.requires === 'manual' && !this.manual) return false;
       return true;
     });
+  }
+
+  /** Здания ставит игрок (бесконечный режим), а не случайное появление. */
+  get manual() {
+    return !!this.diff.manualBuildings && !this.game.demo;
+  }
+
+  /** Цвета, доступные для ручной расстановки на этой карте. */
+  manualColors() {
+    return this.def.colorOrder.slice(0, this.def.maxColors);
+  }
+
+  /** Ставит здание, выбранное игроком (place — из BuildingManager.checkPlacement). */
+  placeBuilding(kind, color, place) {
+    const bm = this.game.buildings;
+    if (bm.list.length >= MAX_BUILDINGS - 4) return null;
+    const b = bm.add(kind, color, place, this.time);
+    if (kind === 'dest') b.nextPin = 6 + this.game.rng.range(0, 3);
+    if (!this.colorsUsed.includes(color)) this.colorsUsed.push(color);
+    return b;
   }
 
   isToolUnlocked(id) {
@@ -71,6 +92,8 @@ export class Progression {
     if (this.diff.unlockAll) {
       for (const t of this.availableTools()) if (t.unlockWeek > 1) this.grantToolStock(t.id);
     }
+    // Песочница: карта пустая, здания ставит игрок.
+    if (this.manual) return;
     const color = this.def.colorOrder[0];
     this.colorsUsed.push(color);
     const center = { x: (a.x0 + a.x1) / 2, y: (a.y0 + a.y1) / 2 };
@@ -217,8 +240,9 @@ export class Progression {
       }
     }
 
-    // Появление зданий.
+    // Появление зданий (в песочнице их ставит игрок).
     this.houseT -= dt * this.pace;
+    if (this.manual) this.houseT = Math.max(this.houseT, 1);
     if (this.houseT <= 0) {
       this.houseT = diff.houseEvery * (1 - 0.3 * Math.min(1, this.time / 900)) * rng.range(0.8, 1.2);
       this.trySpawnHouse();
@@ -227,6 +251,7 @@ export class Progression {
       this.destT = Math.min(this.destT, 2);
     }
     this.destT -= dt * this.pace;
+    if (this.manual) this.destT = Math.max(this.destT, 1);
     if (this.destT <= 0) {
       this.destT = diff.destEvery * rng.range(0.85, 1.15);
       this.trySpawnDestination();

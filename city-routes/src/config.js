@@ -98,7 +98,7 @@ export const DIFFICULTY = {
     scoreMul: 1.35, gameOver: true, weekLength: 65,
   },
   endless: {
-    id: 'endless', name: 'Бесконечный', desc: 'Без поражения: перегрузка лишь отнимает очки. Все карты и инструменты открыты, предметы не заканчиваются.',
+    id: 'endless', name: 'Бесконечный', desc: 'Песочница без поражения: здания ставите вы сами, все карты и инструменты открыты, предметы не заканчиваются.',
     startRoads: 44, weeklyRoads: 13, pinStart: 8.5, pinMin: 3.4, rampMinutes: 24,
     overloadPins: 6, overloadTime: 50, houseEvery: 10, destEvery: 72, colorEvery: 180,
     scoreMul: 1, gameOver: false, weekLength: 75,
@@ -106,6 +106,8 @@ export const DIFFICULTY = {
     unlockAll: true,
     /** Бесконечный запас всех предметов: дорог, мостов, тоннелей, светофоров, колец, шоссе. */
     infinite: true,
+    /** Здания не появляются сами — игрок ставит и убирает их инструментом «Здания». */
+    manualBuildings: true,
   },
 };
 
@@ -155,6 +157,10 @@ export const TOOLS = [
   {
     id: 'highway', short: 'Шоссе', name: 'Шоссе', key: '8', resource: 'highways', unlockWeek: 4,
     hint: 'Скоростная эстакада: зажмите на суше или дороге и тяните к другой точке (3–14 клеток). Проходит над водой, горами и домами, съезды только на концах. Машины едут по ней почти вдвое быстрее.',
+  },
+  {
+    id: 'place', short: 'Здания', name: 'Здания', key: '0', resource: null, requires: 'manual', unlockWeek: 1,
+    hint: 'Коснитесь свободной суши — появится дом или здание выбранного на панели цвета. Потяните в сторону — туда будет смотреть подъезд. Коснитесь здания, чтобы убрать его.',
   },
   {
     id: 'pan', short: 'Обзор', name: 'Обзор', key: '9', resource: null, unlockWeek: 1,

@@ -197,6 +197,30 @@ export class Game {
     this.events.emit('spawn', b);
   }
 
+  /** Игрок ставит здание (песочница). */
+  placeBuilding(kind, color, place) {
+    const b = this.progression.placeBuilding(kind, color, place);
+    if (!b) return null;
+    this.roads.commit({ type: 'building', tiles: [b.driveway] });
+    this.onBuildingSpawned(b, false);
+    return b;
+  }
+
+  /** Игрок убирает здание (песочница): его машины исчезают без штрафа. */
+  removeBuilding(b) {
+    if (!b || b.removed) return false;
+    for (const car of this.traffic.cars) {
+      if (!car.removed && (car.house === b || car.dest === b)) this.traffic.vanish(car, false, false);
+    }
+    if (!this.buildings.remove(b)) return false;
+    this.roads.commit({ type: 'building', tiles: [b.driveway] });
+    this.traffic.pathfinder.invalidate();
+    this.effects.ripple(b.cx, b.cy, '#9AA0A8', b.kind === 'dest' ? 2 : 1.2);
+    this.sfx('erase');
+    this.events.emit('buildingRemoved', b);
+    return true;
+  }
+
   onWeekEnd(reward) {
     if (this.demo) {
       this.progression.chooseReward(reward.options[0]);
@@ -293,7 +317,7 @@ export class Game {
       trips: e.trips,
       fastTrips: e.fastTrips,
       served: e.served.size,
-      buildings: this.buildings.list.length,
+      buildings: this.buildings.count,
       time: this.progression.time,
       week: this.progression.week,
       day: this.progression.day,
@@ -306,7 +330,7 @@ export class Game {
   // --- Сохранение -------------------------------------------------------------------
 
   serialize() {
-    const blist = this.buildings.list.map((b) => {
+    const blist = this.buildings.list.filter((b) => !b.removed).map((b) => {
       const o = {
         k: b.kind === 'house' ? 0 : 1, c: b.color, x: b.x, y: b.y, w: b.w, h: b.h,
         dd: b.doorDir, dt: b.doorTile, dw: b.driveway, st: b.spawnTime, tr: b.trips,

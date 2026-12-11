@@ -1,7 +1,7 @@
 // Панель инструментов: выбор, счётчики ресурсов, блокировки, подсказки,
 // контекстная панель перестройки.
 import { icon } from './icons.js';
-import { TOOLS } from '../config.js';
+import { TOOLS, PALETTE } from '../config.js';
 
 /** Число в запасе; бесконечный запас — знак ∞. */
 const fmtCount = (n) => (n === Infinity ? '∞' : String(n));
@@ -22,6 +22,12 @@ export class Toolbar {
         <button class="btn danger sm" data-act="delete">${icon('trash')}<span>Удалить участок</span></button>
         <button class="btn ghost sm" data-act="cancel">${icon('close')}<span>Отмена</span></button>
       </div>`;
+    // Песочница: панель выбора, что ставит инструмент «Здания».
+    this.placePanel = document.createElement('div');
+    this.placePanel.id = 'place-panel';
+    this.placePanel.setAttribute('role', 'region');
+    this.placePanel.setAttribute('aria-label', 'Что ставить');
+    this.ctxPanel.parentNode.insertBefore(this.placePanel, this.ctxPanel);
     this.ctxPanel.querySelector('[data-act="delete"]').addEventListener('click', () => {
       const g = app.game;
       if (g && g.builder.selection) g.builder.deleteSelection();
@@ -75,7 +81,46 @@ export class Toolbar {
       this.root.appendChild(btn);
       this.buttons.set(t.id, { btn, tool: t, count: btn.querySelector('.tool-count') });
     }
+    this.buildPlacePanel(game);
     this.update(game, this.app.tool);
+  }
+
+  /** Панель инструмента «Здания»: дом или большое здание и цвет района. */
+  buildPlacePanel(game) {
+    const panel = this.placePanel;
+    panel.innerHTML = '';
+    panel.classList.remove('show');
+    if (!game.progression.manual) return;
+    const b = game.builder;
+    const colors = game.progression.manualColors();
+    if (!colors.includes(b.placeColor)) b.placeColor = colors[0];
+    panel.innerHTML = `
+      <div class="seg place-kinds">
+        <button class="seg-btn" data-kind="house" aria-label="Дом">${icon('house', 'sm')}<span>Дом</span></button>
+        <button class="seg-btn" data-kind="dest" aria-label="Здание">${icon('building', 'sm')}<span>Здание</span></button>
+      </div>
+      <div class="place-colors">${colors.map((c) => {
+        const p = PALETTE[c];
+        return `<button class="color-dot" data-color="${c}" style="--c:${p.main}" title="${p.name} — ${p.category}" aria-label="${p.name}: ${p.category}"></button>`;
+      }).join('')}</div>
+      <div class="place-name"></div>`;
+    const refresh = () => {
+      panel.querySelectorAll('[data-kind]').forEach((x) => x.classList.toggle('on', x.dataset.kind === b.placeKind));
+      panel.querySelectorAll('[data-color]').forEach((x) => x.classList.toggle('on', Number(x.dataset.color) === b.placeColor));
+      const p = PALETTE[b.placeColor];
+      panel.querySelector('.place-name').textContent = b.placeKind === 'house' ? `Дом · ${p.name.toLowerCase()}` : p.category;
+    };
+    panel.querySelectorAll('[data-kind]').forEach((x) => x.addEventListener('click', () => {
+      this.app.audio.play('click');
+      b.placeKind = x.dataset.kind;
+      refresh();
+    }));
+    panel.querySelectorAll('[data-color]').forEach((x) => x.addEventListener('click', () => {
+      this.app.audio.play('click');
+      b.placeColor = Number(x.dataset.color);
+      refresh();
+    }));
+    refresh();
   }
 
   onClick(t) {
@@ -125,6 +170,7 @@ export class Toolbar {
 
   update(game, selected) {
     const prog = game.progression;
+    this.placePanel.classList.toggle('show', selected === 'place' && prog.manual);
     for (const [id, b] of this.buttons) {
       const t = b.tool;
       const locked = !prog.isToolUnlocked(id);

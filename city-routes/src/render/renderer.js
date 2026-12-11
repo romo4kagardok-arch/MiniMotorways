@@ -109,6 +109,7 @@ export class Renderer {
       ctx.setTransform(k, 0, 0, k, ox, oy);
     }
     if (game.builder) this.roadRenderer.drawHighwayPreview(ctx, game, time);
+    if (game.builder) this.buildingRenderer.drawPlacement(ctx, game, time, tool);
     this.drawFog(ctx, map, opts.dt || 0);
     game.effects.draw(ctx);
 

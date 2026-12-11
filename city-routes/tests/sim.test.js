@@ -50,7 +50,37 @@ function connected(g, house) {
   return false;
 }
 
+/** Песочница: бот сам ставит здания инструментом «Здания» (касанием карты). */
+function placeBot(g) {
+  if (!g.progression.manual) return;
+  if (g.time < (g.botPlaceAt || 0) || g.buildings.count >= 48) return;
+  g.botPlaceAt = g.time + 12;
+  const bm = g.buildings;
+  const b = g.builder;
+  for (const c of g.progression.manualColors().slice(0, 3)) {
+    const dests = bm.destinations.filter((d) => d.color === c);
+    const nHouses = bm.houses.filter((h) => h.color === c).length;
+    let kind = null;
+    let spot = null;
+    if (!dests.length || (nHouses >= dests.length * 4 && dests.length < 3)) {
+      kind = 'dest';
+      spot = bm.findSpot('dest', g.rng, { minDestGap: 4 });
+    } else if (nHouses < dests.length * 4) {
+      kind = 'house';
+      const d = dests[nHouses % dests.length];
+      spot = bm.findSpot('house', g.rng, { anchor: { x: d.cx, y: d.cy }, minDist: 2.6, maxDist: 9 });
+    }
+    if (!spot) continue;
+    b.placeKind = kind;
+    b.placeColor = c;
+    const size = kind === 'house' ? 1 : 2;
+    b.begin('place', spot.x + size / 2, spot.y + size / 2);
+    b.end();
+  }
+}
+
 function bot(g) {
+  placeBot(g);
   for (const h of g.buildings.houses) {
     if (h.botTried && g.time - h.botTried < 20) continue;
     if (connected(g, h)) continue;

@@ -2,7 +2,7 @@
 // «Перестройка», «Мост», «Тоннель», «Светофор», «Кольцо».
 // Во время перетаскивания путь только проектируется (с проверкой правил и
 // бюджета), фиксация происходит при отпускании пальца/кнопки.
-import { TERRAIN, SIM, DIRS, opposite } from '../config.js';
+import { TERRAIN, SIM, DIRS, ORTHO_DIRS, MAX_BUILDINGS, opposite } from '../config.js';
 import { KIND, emptyRefund } from './roadManager.js';
 import { dirFromDelta } from '../map/grid.js';
 import { highwayGeometry, distanceToHighway } from './highways.js';
@@ -27,6 +27,10 @@ const REASONS = {
   hwDir: 'У конца шоссе нет свободного направления для съезда',
   hwSame: 'Эти точки уже соединены шоссе',
   hwRamp: 'Здесь съезд шоссе — подключитесь к нему с другой стороны',
+  bArea: 'Здесь пока закрытая территория — она откроется со временем',
+  bBlocked: 'Здание ставится на свободную сушу — без дорог, воды и других зданий',
+  bDoor: 'Здесь нет места для подъезда — потяните в другую сторону или выберите другое место',
+  bLimit: 'На карте слишком много зданий',
 };
 
 function newState() {
@@ -41,6 +45,10 @@ export class RoadBuilder {
     this.grid = game.map.grid;
     this.selection = null;
     this.hoverTile = -1;
+    this.hoverPt = null;
+    /** Песочница: что ставит инструмент «Здания» — дом или здание — и какого цвета. */
+    this.placeKind = 'house';
+    this.placeColor = game.mapDef.colorOrder[0];
     this.reset();
   }
 
@@ -68,6 +76,10 @@ export class RoadBuilder {
     /** Шоссе: план (концы, направления, геометрия, причина отказа) и шоссе под сносом. */
     this.hwPlan = null;
     this.eraseHw = new Set();
+    /** Песочница: точка касания, план постановки здания, здание под удалением. */
+    this.placeAnchor = null;
+    this.placePlan = null;
+    this.placeTarget = -1;
   }
 
   get active() {
@@ -106,7 +118,13 @@ export class RoadBuilder {
     if (tool === 'erase') {
       this.mode = 'erase';
       this.curTile = tile;
+      // В песочнице касание здания удалением убирает само здание.
+      if (this.game.progression.manual && this.map.building[tile] >= 0) this.placeTarget = this.map.building[tile];
       this.addErase(tile, wx, wy);
+      return;
+    }
+    if (tool === 'place') {
+      this.beginPlace(tile, wx, wy);
       return;
     }
     if (tool === 'highway') {
@@ -155,6 +173,14 @@ export class RoadBuilder {
     }
     if (this.mode === 'highway') {
       this.updateHighway(wx, wy);
+      return;
+    }
+    if (this.mode === 'place') {
+      this.updatePlace(wx, wy);
+      return;
+    }
+    if (this.mode === 'placeRemove') {
+      if (this.moved) this.placeTarget = -1;
       return;
     }
     if (this.mode === 'tap' || this.mode === 'select') return;
@@ -315,6 +341,8 @@ export class RoadBuilder {
       }
       else if (mode === 'erase') result = this.commitErase();
       else if (mode === 'highway') result = this.commitHighway();
+      else if (mode === 'place') result = this.commitPlace();
+      else if (mode === 'placeRemove') result = this.commitRemoveBuilding();
       else if (mode === 'tap') result = this.commitSpecial(this.tool, this.startTile);
     } catch (err) {
       console.error('Ошибка при строительстве', err);
@@ -610,6 +638,7 @@ export class RoadBuilder {
     const refund = emptyRefund();
     const tiles = [...this.eraseSet];
     const hws = [...this.eraseHw].map((id) => roads.highways.get(id)).filter(Boolean);
+    if (!tiles.length && !hws.length && this.placeTarget >= 0 && !this.moved) return this.commitRemoveBuilding();
     if (!tiles.length && !hws.length) {
       const t = this.startTile;
       if (t >= 0 && roads.locked[t]) this.game.notify('Подъезд к зданию удалить нельзя', 'info', 'locked');
@@ -921,6 +950,131 @@ export class RoadBuilder {
   /** Состояние для подсказки при наведении (десктоп). */
   setHover(wx, wy) {
     this.hoverTile = wx === null ? -1 : this.tileAt(wx, wy);
+    this.hoverPt = wx === null ? null : { x: wx, y: wy };
+  }
+
+  // --- Песочница: постановка и удаление зданий ------------------------------------
+
+  /**
+   * План постановки здания в точке (wx, wy): дом — в клетке под пальцем,
+   * большое здание (2×2) — центром у ближайшего узла сетки. dir — направление
+   * подъезда (-1 — выбрать самому), aim — точка, к которой тянут подъезд.
+   */
+  planPlacement(wx, wy, dir = -1, aim = null) {
+    const map = this.map;
+    const roads = this.roads;
+    const bm = this.game.buildings;
+    const kind = this.placeKind;
+    const size = kind === 'house' ? 1 : 2;
+    const x = size === 1 ? Math.floor(wx) : Math.round(wx) - 1;
+    const y = size === 1 ? Math.floor(wy) : Math.round(wy) - 1;
+    const plan = { kind, color: this.placeColor, x, y, size, dir, place: null, reason: null };
+    if (bm.list.length >= MAX_BUILDINGS - 4) {
+      plan.reason = 'bLimit';
+      return plan;
+    }
+    let outArea = false;
+    let blocked = false;
+    for (let dy = 0; dy < size; dy++) {
+      for (let dx = 0; dx < size; dx++) {
+        const tx = x + dx;
+        const ty = y + dy;
+        if (tx < 1 || ty < 1 || tx >= map.w - 1 || ty >= map.h - 1) {
+          blocked = true;
+          continue;
+        }
+        const i = ty * map.w + tx;
+        if (!map.inActive(tx, ty)) outArea = true;
+        else if (!map.spawnable[i] || map.building[i] >= 0 || roads.kind[i]) blocked = true;
+      }
+    }
+    const order = dir >= 0 ? [dir] : [2, 0, 4, 6].filter((d) => ORTHO_DIRS.includes(d));
+    const cands = [];
+    if (!outArea && !blocked) {
+      for (const d of order) {
+        for (const off of size === 2 ? [0, 1] : [0]) {
+          const p = bm.checkPlacement(kind, x, y, d, off);
+          if (p) cands.push(p);
+        }
+      }
+    }
+    if (!cands.length) {
+      plan.reason = outArea ? 'bArea' : blocked ? 'bBlocked' : 'bDoor';
+      return plan;
+    }
+    const w = map.w;
+    const centre = (t) => [(t % w) + 0.5, ((t / w) | 0) + 0.5];
+    let best = cands[0];
+    let bestScore = -Infinity;
+    cands.forEach((p, k) => {
+      let score = -k * 0.01;
+      if (aim) {
+        const [px, py] = centre(p.driveway);
+        score -= Math.hypot(px - aim.x, py - aim.y);
+      } else if (roads.kind[p.driveway] && roads.link[p.driveway] < 0) {
+        score += 1; // готовая дорога у подъезда — сразу подключено
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = p;
+      }
+    });
+    plan.place = best;
+    plan.dir = best.doorDir;
+    return plan;
+  }
+
+  beginPlace(tile, wx, wy) {
+    const b = this.map.building[tile];
+    if (b >= 0) {
+      this.mode = 'placeRemove';
+      this.placeTarget = b;
+      return;
+    }
+    this.mode = 'place';
+    this.placeAnchor = { x: wx, y: wy };
+    this.placePlan = this.planPlacement(wx, wy);
+    this.game.emitBuildTick(0);
+  }
+
+  updatePlace(wx, wy) {
+    const a = this.placeAnchor;
+    const p0 = this.placePlan;
+    const half = (p0 ? p0.size : 1) / 2;
+    const cx = p0 ? p0.x + half : a.x;
+    const cy = p0 ? p0.y + half : a.y;
+    const dx = wx - cx;
+    const dy = wy - cy;
+    // Пока палец над самим зданием — направление подъезда выбирается само.
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < half + 0.15) {
+      if (p0 && p0.dir >= 0 && p0.forced) this.placePlan = this.planPlacement(a.x, a.y);
+      return;
+    }
+    const dir = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 0 : 4) : (dy > 0 ? 2 : 6);
+    const plan = this.planPlacement(a.x, a.y, dir, { x: wx, y: wy });
+    plan.forced = true;
+    const changed = !p0 || p0.dir !== plan.dir || !!p0.place !== !!plan.place;
+    this.placePlan = plan;
+    if (changed) this.game.emitBuildTick(1);
+  }
+
+  commitPlace() {
+    const plan = this.placePlan;
+    if (!plan) return null;
+    if (!plan.place) {
+      this.toast(plan.reason || 'bBlocked');
+      return null;
+    }
+    const b = this.game.placeBuilding(plan.kind, plan.color, plan.place);
+    return b ? { building: b.index } : null;
+  }
+
+  commitRemoveBuilding() {
+    const i = this.placeTarget;
+    if (i < 0) return null;
+    const b = this.game.buildings.list[i];
+    if (!b || b.removed) return null;
+    return this.game.removeBuilding(b) ? { removed: b.index } : null;
   }
 
   /** Строит путь программно (демо-режим и автотесты): игнорирует бюджет. */

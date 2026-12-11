@@ -233,6 +233,34 @@ export class BuildingManager {
     return b;
   }
 
+  /**
+   * Убирает здание с карты (песочница). Индекс в list остаётся за ним
+   * (removed = true), чтобы не сдвигать узлы графа других зданий.
+   * Подъезд без дорог исчезает, подъезд с дорогами остаётся обычной дорогой.
+   */
+  remove(b) {
+    if (!b || b.removed) return false;
+    const roads = this.roads;
+    b.removed = true;
+    for (const t of b.footprint(this.map.w)) if (this.map.building[t] === b.index) this.map.building[t] = -1;
+    const dw = b.driveway;
+    if (roads.link[dw] === b.index) {
+      roads.link[dw] = -1;
+      roads.locked[dw] = 0;
+      // Пустой подъезд, который здание создало само (не купленная игроком клетка), исчезает.
+      if (roads.kind[dw] && !roads.conn[dw] && !roads.hwMask[dw] && !roads.paid[dw]) roads.removeTile(dw);
+    }
+    const arr = b.kind === 'house' ? this.houses : this.destinations;
+    const i = arr.indexOf(b);
+    if (i >= 0) arr.splice(i, 1);
+    return true;
+  }
+
+  /** Число зданий на карте (без убранных). */
+  get count() {
+    return this.houses.length + this.destinations.length;
+  }
+
   /** Расстояние Чебышёва между прямоугольниками зданий (в клетках). */
   static gap(a, bx, by, bw, bh) {
     const dx = Math.max(0, Math.max(a.x - (bx + bw), bx - (a.x + a.w)));

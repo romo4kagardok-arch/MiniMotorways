@@ -504,6 +504,33 @@ body.in-menu #game-ui { display: none; }
 .ctx-actions { display: flex; gap: 8px; }
 .ctx-actions .btn { flex: 1; }
 
+/* Песочница: панель выбора здания */
+#place-panel {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100px + var(--sab));
+  transform: translate(-50%, 16px);
+  opacity: 0;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 20px);
+  background: rgba(255, 255, 255, 0.97);
+  border-radius: 18px;
+  box-shadow: var(--shadow-lg);
+  padding: 8px 12px 8px 8px;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+#place-panel.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+.place-kinds { flex-wrap: nowrap; }
+.place-kinds .seg-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; }
+.place-kinds .seg-btn .icon { width: 18px; height: 18px; }
+.place-colors { display: flex; gap: 7px; }
+.color-dot { width: 30px; height: 30px; border-radius: 50%; border: none; padding: 0; background: var(--c); cursor: pointer; transition: transform 0.12s ease, box-shadow 0.12s ease; }
+.color-dot.on { box-shadow: 0 0 0 3px #fff, 0 0 0 5px var(--ink); transform: scale(1.06); }
+.place-name { font-size: 12.5px; font-weight: 750; color: var(--ink-2); white-space: nowrap; min-width: 76px; }
+
 /* Подсказка */
 #tooltip {
   position: fixed;
@@ -707,6 +734,9 @@ body.layout-compact .tool-name .short { display: inline; }
 body.layout-compact .tool-count { top: 2px; right: 2px; min-width: 19px; height: 18px; line-height: 18px; font-size: 11px; padding: 0 4px; }
 body.layout-compact .tool-count.inf { font-size: 15px; line-height: 17px; padding: 0 3px; }
 body.layout-compact #context-panel { bottom: calc(82px + var(--sab)); }
+body.layout-compact #place-panel { bottom: calc(82px + var(--sab)); gap: 8px; padding: 6px 8px 6px 6px; }
+body.layout-compact .place-name { display: none; }
+body.layout-compact .color-dot { width: 28px; height: 28px; }
 
 /* --- Альбомная ориентация телефона: панель справа ---------------------------------- */
 
@@ -741,6 +771,7 @@ body.layout-side .tool .tool-icon .icon { width: 22px; height: 22px; }
 body.layout-side .tool-name { display: none; }
 body.layout-side .tool-count { position: static; margin-left: auto; margin-right: 4px; box-shadow: none; }
 body.layout-side .tool-lock { position: static; margin-left: auto; margin-right: 6px; }
+body.layout-side #place-panel { bottom: calc(8px + var(--sab)); left: calc(50% - 44px); }
 body.layout-side #context-panel { bottom: calc(8px + var(--sab)); left: calc(50% - 44px); width: min(460px, calc(100% - 120px)); }
 
 /* --- Меню на узких экранах --------------------------------------------------------- */
@@ -938,7 +969,7 @@ const DIFFICULTY = {
     scoreMul: 1.35, gameOver: true, weekLength: 65,
   },
   endless: {
-    id: 'endless', name: 'Бесконечный', desc: 'Без поражения: перегрузка лишь отнимает очки. Все карты и инструменты открыты, предметы не заканчиваются.',
+    id: 'endless', name: 'Бесконечный', desc: 'Песочница без поражения: здания ставите вы сами, все карты и инструменты открыты, предметы не заканчиваются.',
     startRoads: 44, weeklyRoads: 13, pinStart: 8.5, pinMin: 3.4, rampMinutes: 24,
     overloadPins: 6, overloadTime: 50, houseEvery: 10, destEvery: 72, colorEvery: 180,
     scoreMul: 1, gameOver: false, weekLength: 75,
@@ -946,6 +977,8 @@ const DIFFICULTY = {
     unlockAll: true,
     /** Бесконечный запас всех предметов: дорог, мостов, тоннелей, светофоров, колец, шоссе. */
     infinite: true,
+    /** Здания не появляются сами — игрок ставит и убирает их инструментом «Здания». */
+    manualBuildings: true,
   },
 };
 
@@ -995,6 +1028,10 @@ const TOOLS = [
   {
     id: 'highway', short: 'Шоссе', name: 'Шоссе', key: '8', resource: 'highways', unlockWeek: 4,
     hint: 'Скоростная эстакада: зажмите на суше или дороге и тяните к другой точке (3–14 клеток). Проходит над водой, горами и домами, съезды только на концах. Машины едут по ней почти вдвое быстрее.',
+  },
+  {
+    id: 'place', short: 'Здания', name: 'Здания', key: '0', resource: null, requires: 'manual', unlockWeek: 1,
+    hint: 'Коснитесь свободной суши — появится дом или здание выбранного на панели цвета. Потяните в сторону — туда будет смотреть подъезд. Коснитесь здания, чтобы убрать его.',
   },
   {
     id: 'pan', short: 'Обзор', name: 'Обзор', key: '9', resource: null, unlockWeek: 1,
@@ -2530,7 +2567,7 @@ return { KIND, emptyRefund, RoadManager };
 
 // ==== src/roads/roadBuilder.js ====
 __mod[11] = (function () {
-const { TERRAIN, SIM, DIRS, opposite } = __mod[0];
+const { TERRAIN, SIM, DIRS, ORTHO_DIRS, MAX_BUILDINGS, opposite } = __mod[0];
 const { KIND, emptyRefund } = __mod[10];
 const { dirFromDelta } = __mod[1];
 const { highwayGeometry, distanceToHighway } = __mod[8];
@@ -2563,6 +2600,10 @@ const REASONS = {
   hwDir: 'У конца шоссе нет свободного направления для съезда',
   hwSame: 'Эти точки уже соединены шоссе',
   hwRamp: 'Здесь съезд шоссе — подключитесь к нему с другой стороны',
+  bArea: 'Здесь пока закрытая территория — она откроется со временем',
+  bBlocked: 'Здание ставится на свободную сушу — без дорог, воды и других зданий',
+  bDoor: 'Здесь нет места для подъезда — потяните в другую сторону или выберите другое место',
+  bLimit: 'На карте слишком много зданий',
 };
 
 function newState() {
@@ -2577,6 +2618,10 @@ class RoadBuilder {
     this.grid = game.map.grid;
     this.selection = null;
     this.hoverTile = -1;
+    this.hoverPt = null;
+    /** Песочница: что ставит инструмент «Здания» — дом или здание — и какого цвета. */
+    this.placeKind = 'house';
+    this.placeColor = game.mapDef.colorOrder[0];
     this.reset();
   }
 
@@ -2604,6 +2649,10 @@ class RoadBuilder {
     /** Шоссе: план (концы, направления, геометрия, причина отказа) и шоссе под сносом. */
     this.hwPlan = null;
     this.eraseHw = new Set();
+    /** Песочница: точка касания, план постановки здания, здание под удалением. */
+    this.placeAnchor = null;
+    this.placePlan = null;
+    this.placeTarget = -1;
   }
 
   get active() {
@@ -2642,7 +2691,13 @@ class RoadBuilder {
     if (tool === 'erase') {
       this.mode = 'erase';
       this.curTile = tile;
+      // В песочнице касание здания удалением убирает само здание.
+      if (this.game.progression.manual && this.map.building[tile] >= 0) this.placeTarget = this.map.building[tile];
       this.addErase(tile, wx, wy);
+      return;
+    }
+    if (tool === 'place') {
+      this.beginPlace(tile, wx, wy);
       return;
     }
     if (tool === 'highway') {
@@ -2691,6 +2746,14 @@ class RoadBuilder {
     }
     if (this.mode === 'highway') {
       this.updateHighway(wx, wy);
+      return;
+    }
+    if (this.mode === 'place') {
+      this.updatePlace(wx, wy);
+      return;
+    }
+    if (this.mode === 'placeRemove') {
+      if (this.moved) this.placeTarget = -1;
       return;
     }
     if (this.mode === 'tap' || this.mode === 'select') return;
@@ -2851,6 +2914,8 @@ class RoadBuilder {
       }
       else if (mode === 'erase') result = this.commitErase();
       else if (mode === 'highway') result = this.commitHighway();
+      else if (mode === 'place') result = this.commitPlace();
+      else if (mode === 'placeRemove') result = this.commitRemoveBuilding();
       else if (mode === 'tap') result = this.commitSpecial(this.tool, this.startTile);
     } catch (err) {
       console.error('Ошибка при строительстве', err);
@@ -3146,6 +3211,7 @@ class RoadBuilder {
     const refund = emptyRefund();
     const tiles = [...this.eraseSet];
     const hws = [...this.eraseHw].map((id) => roads.highways.get(id)).filter(Boolean);
+    if (!tiles.length && !hws.length && this.placeTarget >= 0 && !this.moved) return this.commitRemoveBuilding();
     if (!tiles.length && !hws.length) {
       const t = this.startTile;
       if (t >= 0 && roads.locked[t]) this.game.notify('Подъезд к зданию удалить нельзя', 'info', 'locked');
@@ -3457,6 +3523,131 @@ class RoadBuilder {
   /** Состояние для подсказки при наведении (десктоп). */
   setHover(wx, wy) {
     this.hoverTile = wx === null ? -1 : this.tileAt(wx, wy);
+    this.hoverPt = wx === null ? null : { x: wx, y: wy };
+  }
+
+  // --- Песочница: постановка и удаление зданий ------------------------------------
+
+  /**
+   * План постановки здания в точке (wx, wy): дом — в клетке под пальцем,
+   * большое здание (2×2) — центром у ближайшего узла сетки. dir — направление
+   * подъезда (-1 — выбрать самому), aim — точка, к которой тянут подъезд.
+   */
+  planPlacement(wx, wy, dir = -1, aim = null) {
+    const map = this.map;
+    const roads = this.roads;
+    const bm = this.game.buildings;
+    const kind = this.placeKind;
+    const size = kind === 'house' ? 1 : 2;
+    const x = size === 1 ? Math.floor(wx) : Math.round(wx) - 1;
+    const y = size === 1 ? Math.floor(wy) : Math.round(wy) - 1;
+    const plan = { kind, color: this.placeColor, x, y, size, dir, place: null, reason: null };
+    if (bm.list.length >= MAX_BUILDINGS - 4) {
+      plan.reason = 'bLimit';
+      return plan;
+    }
+    let outArea = false;
+    let blocked = false;
+    for (let dy = 0; dy < size; dy++) {
+      for (let dx = 0; dx < size; dx++) {
+        const tx = x + dx;
+        const ty = y + dy;
+        if (tx < 1 || ty < 1 || tx >= map.w - 1 || ty >= map.h - 1) {
+          blocked = true;
+          continue;
+        }
+        const i = ty * map.w + tx;
+        if (!map.inActive(tx, ty)) outArea = true;
+        else if (!map.spawnable[i] || map.building[i] >= 0 || roads.kind[i]) blocked = true;
+      }
+    }
+    const order = dir >= 0 ? [dir] : [2, 0, 4, 6].filter((d) => ORTHO_DIRS.includes(d));
+    const cands = [];
+    if (!outArea && !blocked) {
+      for (const d of order) {
+        for (const off of size === 2 ? [0, 1] : [0]) {
+          const p = bm.checkPlacement(kind, x, y, d, off);
+          if (p) cands.push(p);
+        }
+      }
+    }
+    if (!cands.length) {
+      plan.reason = outArea ? 'bArea' : blocked ? 'bBlocked' : 'bDoor';
+      return plan;
+    }
+    const w = map.w;
+    const centre = (t) => [(t % w) + 0.5, ((t / w) | 0) + 0.5];
+    let best = cands[0];
+    let bestScore = -Infinity;
+    cands.forEach((p, k) => {
+      let score = -k * 0.01;
+      if (aim) {
+        const [px, py] = centre(p.driveway);
+        score -= Math.hypot(px - aim.x, py - aim.y);
+      } else if (roads.kind[p.driveway] && roads.link[p.driveway] < 0) {
+        score += 1; // готовая дорога у подъезда — сразу подключено
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = p;
+      }
+    });
+    plan.place = best;
+    plan.dir = best.doorDir;
+    return plan;
+  }
+
+  beginPlace(tile, wx, wy) {
+    const b = this.map.building[tile];
+    if (b >= 0) {
+      this.mode = 'placeRemove';
+      this.placeTarget = b;
+      return;
+    }
+    this.mode = 'place';
+    this.placeAnchor = { x: wx, y: wy };
+    this.placePlan = this.planPlacement(wx, wy);
+    this.game.emitBuildTick(0);
+  }
+
+  updatePlace(wx, wy) {
+    const a = this.placeAnchor;
+    const p0 = this.placePlan;
+    const half = (p0 ? p0.size : 1) / 2;
+    const cx = p0 ? p0.x + half : a.x;
+    const cy = p0 ? p0.y + half : a.y;
+    const dx = wx - cx;
+    const dy = wy - cy;
+    // Пока палец над самим зданием — направление подъезда выбирается само.
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < half + 0.15) {
+      if (p0 && p0.dir >= 0 && p0.forced) this.placePlan = this.planPlacement(a.x, a.y);
+      return;
+    }
+    const dir = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 0 : 4) : (dy > 0 ? 2 : 6);
+    const plan = this.planPlacement(a.x, a.y, dir, { x: wx, y: wy });
+    plan.forced = true;
+    const changed = !p0 || p0.dir !== plan.dir || !!p0.place !== !!plan.place;
+    this.placePlan = plan;
+    if (changed) this.game.emitBuildTick(1);
+  }
+
+  commitPlace() {
+    const plan = this.placePlan;
+    if (!plan) return null;
+    if (!plan.place) {
+      this.toast(plan.reason || 'bBlocked');
+      return null;
+    }
+    const b = this.game.placeBuilding(plan.kind, plan.color, plan.place);
+    return b ? { building: b.index } : null;
+  }
+
+  commitRemoveBuilding() {
+    const i = this.placeTarget;
+    if (i < 0) return null;
+    const b = this.game.buildings.list[i];
+    if (!b || b.removed) return null;
+    return this.game.removeBuilding(b) ? { removed: b.index } : null;
   }
 
   /** Строит путь программно (демо-режим и автотесты): игнорирует бюджет. */
@@ -3731,6 +3922,34 @@ class BuildingManager {
     else this.destinations.push(b);
     this.roads.attachBuilding(b);
     return b;
+  }
+
+  /**
+   * Убирает здание с карты (песочница). Индекс в list остаётся за ним
+   * (removed = true), чтобы не сдвигать узлы графа других зданий.
+   * Подъезд без дорог исчезает, подъезд с дорогами остаётся обычной дорогой.
+   */
+  remove(b) {
+    if (!b || b.removed) return false;
+    const roads = this.roads;
+    b.removed = true;
+    for (const t of b.footprint(this.map.w)) if (this.map.building[t] === b.index) this.map.building[t] = -1;
+    const dw = b.driveway;
+    if (roads.link[dw] === b.index) {
+      roads.link[dw] = -1;
+      roads.locked[dw] = 0;
+      // Пустой подъезд, который здание создало само (не купленная игроком клетка), исчезает.
+      if (roads.kind[dw] && !roads.conn[dw] && !roads.hwMask[dw] && !roads.paid[dw]) roads.removeTile(dw);
+    }
+    const arr = b.kind === 'house' ? this.houses : this.destinations;
+    const i = arr.indexOf(b);
+    if (i >= 0) arr.splice(i, 1);
+    return true;
+  }
+
+  /** Число зданий на карте (без убранных). */
+  get count() {
+    return this.houses.length + this.destinations.length;
   }
 
   /** Расстояние Чебышёва между прямоугольниками зданий (в клетках). */
@@ -5265,7 +5484,7 @@ class TrafficManager {
   }
 
   /** Убирает машину с карты (дорогу снесли, глухая пробка). Машина возвращается в гараж дома. */
-  vanish(car, withEffect = true) {
+  vanish(car, withEffect = true, count = true) {
     if (car.removed) return;
     if (car.lane) {
       const i = car.lane.cars.indexOf(car);
@@ -5285,7 +5504,7 @@ class TrafficManager {
     car.house.carsOut = Math.max(0, car.house.carsOut - 1);
     car.removed = true;
     this.needsCompact = true;
-    this.stats.vanished++;
+    if (count) this.stats.vanished++;
     if (withEffect) this.events.emit('carVanish', car);
   }
 
@@ -5715,8 +5934,29 @@ class Progression {
     return TOOLS.filter((t) => {
       if (t.requires === 'water' && !map.hasWater) return false;
       if (t.requires === 'mountain' && !map.hasMountains) return false;
+      if (t.requires === 'manual' && !this.manual) return false;
       return true;
     });
+  }
+
+  /** Здания ставит игрок (бесконечный режим), а не случайное появление. */
+  get manual() {
+    return !!this.diff.manualBuildings && !this.game.demo;
+  }
+
+  /** Цвета, доступные для ручной расстановки на этой карте. */
+  manualColors() {
+    return this.def.colorOrder.slice(0, this.def.maxColors);
+  }
+
+  /** Ставит здание, выбранное игроком (place — из BuildingManager.checkPlacement). */
+  placeBuilding(kind, color, place) {
+    const bm = this.game.buildings;
+    if (bm.list.length >= MAX_BUILDINGS - 4) return null;
+    const b = bm.add(kind, color, place, this.time);
+    if (kind === 'dest') b.nextPin = 6 + this.game.rng.range(0, 3);
+    if (!this.colorsUsed.includes(color)) this.colorsUsed.push(color);
+    return b;
   }
 
   isToolUnlocked(id) {
@@ -5732,6 +5972,8 @@ class Progression {
     if (this.diff.unlockAll) {
       for (const t of this.availableTools()) if (t.unlockWeek > 1) this.grantToolStock(t.id);
     }
+    // Песочница: карта пустая, здания ставит игрок.
+    if (this.manual) return;
     const color = this.def.colorOrder[0];
     this.colorsUsed.push(color);
     const center = { x: (a.x0 + a.x1) / 2, y: (a.y0 + a.y1) / 2 };
@@ -5878,8 +6120,9 @@ class Progression {
       }
     }
 
-    // Появление зданий.
+    // Появление зданий (в песочнице их ставит игрок).
     this.houseT -= dt * this.pace;
+    if (this.manual) this.houseT = Math.max(this.houseT, 1);
     if (this.houseT <= 0) {
       this.houseT = diff.houseEvery * (1 - 0.3 * Math.min(1, this.time / 900)) * rng.range(0.8, 1.2);
       this.trySpawnHouse();
@@ -5888,6 +6131,7 @@ class Progression {
       this.destT = Math.min(this.destT, 2);
     }
     this.destT -= dt * this.pace;
+    if (this.manual) this.destT = Math.max(this.destT, 1);
     if (this.destT <= 0) {
       this.destT = diff.destEvery * rng.range(0.85, 1.15);
       this.trySpawnDestination();
@@ -6357,6 +6601,30 @@ class Game {
     this.events.emit('spawn', b);
   }
 
+  /** Игрок ставит здание (песочница). */
+  placeBuilding(kind, color, place) {
+    const b = this.progression.placeBuilding(kind, color, place);
+    if (!b) return null;
+    this.roads.commit({ type: 'building', tiles: [b.driveway] });
+    this.onBuildingSpawned(b, false);
+    return b;
+  }
+
+  /** Игрок убирает здание (песочница): его машины исчезают без штрафа. */
+  removeBuilding(b) {
+    if (!b || b.removed) return false;
+    for (const car of this.traffic.cars) {
+      if (!car.removed && (car.house === b || car.dest === b)) this.traffic.vanish(car, false, false);
+    }
+    if (!this.buildings.remove(b)) return false;
+    this.roads.commit({ type: 'building', tiles: [b.driveway] });
+    this.traffic.pathfinder.invalidate();
+    this.effects.ripple(b.cx, b.cy, '#9AA0A8', b.kind === 'dest' ? 2 : 1.2);
+    this.sfx('erase');
+    this.events.emit('buildingRemoved', b);
+    return true;
+  }
+
   onWeekEnd(reward) {
     if (this.demo) {
       this.progression.chooseReward(reward.options[0]);
@@ -6453,7 +6721,7 @@ class Game {
       trips: e.trips,
       fastTrips: e.fastTrips,
       served: e.served.size,
-      buildings: this.buildings.list.length,
+      buildings: this.buildings.count,
       time: this.progression.time,
       week: this.progression.week,
       day: this.progression.day,
@@ -6466,7 +6734,7 @@ class Game {
   // --- Сохранение -------------------------------------------------------------------
 
   serialize() {
-    const blist = this.buildings.list.map((b) => {
+    const blist = this.buildings.list.filter((b) => !b.removed).map((b) => {
       const o = {
         k: b.kind === 'house' ? 0 : 1, c: b.color, x: b.x, y: b.y, w: b.w, h: b.h,
         dd: b.doorDir, dt: b.doorTile, dw: b.driveway, st: b.spawnTime, tr: b.trips,
@@ -7179,7 +7447,7 @@ return { TerrainRenderer };
 
 // ==== src/render/buildingRenderer.js ====
 __mod[27] = (function () {
-const { TILE, PALETTE } = __mod[0];
+const { TILE, PALETTE, SIM, ROAD_STYLE } = __mod[0];
 const { easeOutBack, clamp, TAU, mixColor } = __mod[15];
 // Отрисовка зданий: дома с двускатной крышей и пять типов объектов
 // назначения с собственными силуэтами, парковкой, заказами и таймером перегрузки.
@@ -7215,6 +7483,7 @@ class BuildingRenderer {
   draw(ctx, game, view, time) {
     const T = TILE;
     for (const b of game.buildings.list) {
+      if (b.removed) continue;
       if (b.x + b.w < view.x0 - 1 || b.x > view.x1 + 1 || b.y + b.h < view.y0 - 2 || b.y > view.y1 + 1) continue;
       const age = time - b.spawnRealTime;
       const s = age < 0.6 ? Math.max(0.01, easeOutBack(clamp(age / 0.6, 0, 1))) : 1;
@@ -7228,6 +7497,103 @@ class BuildingRenderer {
       if (d.x + d.w < view.x0 - 2 || d.x > view.x1 + 2 || d.y + d.h < view.y0 - 2 || d.y > view.y1 + 2) continue;
       this.drawPins(ctx, d, T, time, game.difficulty);
     }
+  }
+
+  /**
+   * Песочница: призрак здания на месте будущей постановки (с подъездом)
+   * или красная рамка, если поставить нельзя; подсветка здания под удалением.
+   */
+  drawPlacement(ctx, game, time, tool) {
+    const b = game.builder;
+    if (!b || !game.progression.manual) return;
+    const T = TILE;
+    let plan = null;
+    if (b.mode === 'place') plan = b.placePlan;
+    else if (tool === 'place' && !b.active && b.hoverPt) {
+      const t = b.tileAt(b.hoverPt.x, b.hoverPt.y);
+      if (t >= 0 && game.map.building[t] >= 0) {
+        this.drawRemoveMark(ctx, game.buildings.list[game.map.building[t]], T, time, 0.55);
+        return;
+      }
+      plan = b.planPlacement(b.hoverPt.x, b.hoverPt.y);
+    }
+    if (b.mode === 'placeRemove' && b.placeTarget >= 0) {
+      this.drawRemoveMark(ctx, game.buildings.list[b.placeTarget], T, time, 1);
+      return;
+    }
+    if ((b.mode === 'erase') && b.placeTarget >= 0 && !b.moved) {
+      this.drawRemoveMark(ctx, game.buildings.list[b.placeTarget], T, time, 1);
+    }
+    if (!plan) return;
+    const active = b.mode === 'place';
+    if (plan.place) {
+      const p = plan.place;
+      const ghost = {
+        kind: plan.kind, color: plan.color, x: p.x, y: p.y, w: p.w, h: p.h, doorDir: p.doorDir,
+        slots: SIM.destinationSlots, parked: [], overload: 0, carsTotal: SIM.carsPerHouse, idle: SIM.carsPerHouse,
+      };
+      const w = game.map.w;
+      // Подъезд: отрезок дороги от двери до клетки подъезда.
+      const dx = ((p.doorTile % w) + 0.5) * T;
+      const dy = (((p.doorTile / w) | 0) + 0.5) * T;
+      const ex = ((p.driveway % w) + 0.5) * T;
+      const ey = (((p.driveway / w) | 0) + 0.5) * T;
+      ctx.save();
+      ctx.globalAlpha = active ? 0.75 : 0.45;
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = '#5C606C';
+      ctx.lineWidth = ROAD_STYLE.width * T;
+      ctx.beginPath();
+      ctx.moveTo((dx + ex) / 2, (dy + ey) / 2);
+      ctx.lineTo(ex, ey);
+      ctx.stroke();
+      if (plan.kind === 'house') this.drawHouse(ctx, ghost, 1, T, doorRotation(p.doorDir));
+      else this.drawDestination(ctx, ghost, 1, T, time, game);
+      ctx.restore();
+      if (active) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(59,125,221,0.9)';
+        ctx.lineWidth = T * 0.06;
+        ctx.setLineDash([T * 0.14, T * 0.1]);
+        ctx.lineDashOffset = -time * T * 0.6;
+        rr(ctx, p.x * T + 2, p.y * T + 2, p.w * T - 4, p.h * T - 4, T * 0.16);
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else {
+      const x = plan.x * T;
+      const y = plan.y * T;
+      const s = plan.size * T;
+      ctx.save();
+      ctx.globalAlpha = active ? 1 : 0.6;
+      ctx.strokeStyle = '#E2553C';
+      ctx.fillStyle = 'rgba(226,85,60,0.12)';
+      ctx.lineWidth = T * 0.06;
+      rr(ctx, x + 3, y + 3, s - 6, s - 6, T * 0.14);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(x + s * 0.32, y + s * 0.32);
+      ctx.lineTo(x + s * 0.68, y + s * 0.68);
+      ctx.moveTo(x + s * 0.68, y + s * 0.32);
+      ctx.lineTo(x + s * 0.32, y + s * 0.68);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  drawRemoveMark(ctx, bld, T, time, alpha) {
+    if (!bld || bld.removed) return;
+    const pulse = 0.5 + 0.5 * Math.sin(time * 6);
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    ctx.strokeStyle = '#E2553C';
+    ctx.fillStyle = `rgba(226,85,60,${0.12 + pulse * 0.1})`;
+    ctx.lineWidth = T * 0.07;
+    rr(ctx, bld.x * T - 3, bld.y * T - 3, bld.w * T + 6, bld.h * T + 6, T * 0.2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
 
   /** Угол дома с плавным доворотом к нужному направлению подъезда. */
@@ -8385,6 +8751,7 @@ class Renderer {
       ctx.setTransform(k, 0, 0, k, ox, oy);
     }
     if (game.builder) this.roadRenderer.drawHighwayPreview(ctx, game, time);
+    if (game.builder) this.buildingRenderer.drawPlacement(ctx, game, time, tool);
     this.drawFog(ctx, map, opts.dt || 0);
     game.effects.draw(ctx);
 
@@ -8745,7 +9112,7 @@ return { TouchInput };
 // ==== src/input/keyboard.js ====
 __mod[33] = (function () {
 
-// Клавиатура: 1–9 — инструменты, пробел — пауза (удержание + мышь — перемещение),
+// Клавиатура: 1–9, 0 — инструменты, пробел — пауза (удержание + мышь — перемещение),
 // стрелки/WASD — прокрутка, +/− — масштаб, F — скорость, Esc — меню паузы.
 
 class KeyboardInput {
@@ -8787,7 +9154,7 @@ class KeyboardInput {
       }
       return;
     }
-    if (/^[1-9]$/.test(key)) {
+    if (/^[0-9]$/.test(key)) {
       t.onKey('tool', Number(key));
       return;
     }
@@ -9428,6 +9795,8 @@ const ICONS = {
   signal: svg('<rect x="8" y="2.5" width="8" height="15" rx="3"/><circle cx="12" cy="6.5" r="1.4" fill="currentColor"/><circle cx="12" cy="10" r="1.4" fill="currentColor"/><circle cx="12" cy="13.5" r="1.4" fill="currentColor"/><path d="M12 17.5V22"/>'),
   roundabout: svg('<circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>'),
   highway: svg('<path d="M2 8.5c6 0 8 1.5 10 1.5s4-1.5 10-1.5" stroke-width="4.2"/><path d="M2 8.5c6 0 8 1.5 10 1.5s4-1.5 10-1.5" stroke="#fff" stroke-width="1" stroke-dasharray="1.6 2"/><path d="M6.5 12v8M17.5 12v8M12 12.5v7.5" stroke-width="2.2"/>'),
+  place: svg('<path d="M3 12l7-6 7 6v8H3z"/><path d="M8 20v-5h4v5"/><path d="M19 2v6M16 5h6"/>'),
+  house: svg('<path d="M4 11l8-7 8 7v9H4z"/><path d="M10 20v-5h4v5"/>'),
   pan: svg('<path d="M12 3v18M3 12h18"/><path d="M9 6l3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3"/>'),
   pause: svg('<rect x="6" y="4.5" width="4" height="15" rx="1.2" fill="currentColor" stroke="none"/><rect x="14" y="4.5" width="4" height="15" rx="1.2" fill="currentColor" stroke="none"/>'),
   play: svg('<path d="M7 4.5l12 7.5-12 7.5z" fill="currentColor" stroke="none"/>'),
@@ -9746,7 +10115,7 @@ return { Hud };
 // ==== src/ui/tools.js ====
 __mod[40] = (function () {
 const { icon } = __mod[37];
-const { TOOLS } = __mod[0];
+const { TOOLS, PALETTE } = __mod[0];
 // Панель инструментов: выбор, счётчики ресурсов, блокировки, подсказки,
 // контекстная панель перестройки.
 
@@ -9771,6 +10140,12 @@ class Toolbar {
         <button class="btn danger sm" data-act="delete">${icon('trash')}<span>Удалить участок</span></button>
         <button class="btn ghost sm" data-act="cancel">${icon('close')}<span>Отмена</span></button>
       </div>`;
+    // Песочница: панель выбора, что ставит инструмент «Здания».
+    this.placePanel = document.createElement('div');
+    this.placePanel.id = 'place-panel';
+    this.placePanel.setAttribute('role', 'region');
+    this.placePanel.setAttribute('aria-label', 'Что ставить');
+    this.ctxPanel.parentNode.insertBefore(this.placePanel, this.ctxPanel);
     this.ctxPanel.querySelector('[data-act="delete"]').addEventListener('click', () => {
       const g = app.game;
       if (g && g.builder.selection) g.builder.deleteSelection();
@@ -9824,7 +10199,46 @@ class Toolbar {
       this.root.appendChild(btn);
       this.buttons.set(t.id, { btn, tool: t, count: btn.querySelector('.tool-count') });
     }
+    this.buildPlacePanel(game);
     this.update(game, this.app.tool);
+  }
+
+  /** Панель инструмента «Здания»: дом или большое здание и цвет района. */
+  buildPlacePanel(game) {
+    const panel = this.placePanel;
+    panel.innerHTML = '';
+    panel.classList.remove('show');
+    if (!game.progression.manual) return;
+    const b = game.builder;
+    const colors = game.progression.manualColors();
+    if (!colors.includes(b.placeColor)) b.placeColor = colors[0];
+    panel.innerHTML = `
+      <div class="seg place-kinds">
+        <button class="seg-btn" data-kind="house" aria-label="Дом">${icon('house', 'sm')}<span>Дом</span></button>
+        <button class="seg-btn" data-kind="dest" aria-label="Здание">${icon('building', 'sm')}<span>Здание</span></button>
+      </div>
+      <div class="place-colors">${colors.map((c) => {
+        const p = PALETTE[c];
+        return `<button class="color-dot" data-color="${c}" style="--c:${p.main}" title="${p.name} — ${p.category}" aria-label="${p.name}: ${p.category}"></button>`;
+      }).join('')}</div>
+      <div class="place-name"></div>`;
+    const refresh = () => {
+      panel.querySelectorAll('[data-kind]').forEach((x) => x.classList.toggle('on', x.dataset.kind === b.placeKind));
+      panel.querySelectorAll('[data-color]').forEach((x) => x.classList.toggle('on', Number(x.dataset.color) === b.placeColor));
+      const p = PALETTE[b.placeColor];
+      panel.querySelector('.place-name').textContent = b.placeKind === 'house' ? `Дом · ${p.name.toLowerCase()}` : p.category;
+    };
+    panel.querySelectorAll('[data-kind]').forEach((x) => x.addEventListener('click', () => {
+      this.app.audio.play('click');
+      b.placeKind = x.dataset.kind;
+      refresh();
+    }));
+    panel.querySelectorAll('[data-color]').forEach((x) => x.addEventListener('click', () => {
+      this.app.audio.play('click');
+      b.placeColor = Number(x.dataset.color);
+      refresh();
+    }));
+    refresh();
   }
 
   onClick(t) {
@@ -9874,6 +10288,7 @@ class Toolbar {
 
   update(game, selected) {
     const prog = game.progression;
+    this.placePanel.classList.toggle('show', selected === 'place' && prog.manual);
     for (const [id, b] of this.buttons) {
       const t = b.tool;
       const locked = !prog.isToolUnlocked(id);
@@ -10240,6 +10655,7 @@ class Menu {
           <p>Маленькие домики ${dot(0)}${dot(1)}${dot(2)} отправляют машины к большим зданиям <b>своего цвета</b>. Над зданием появляются заказы — точки. Соедините дома и здания дорогами, чтобы машины успевали их выполнять.</p>
           <p>Если у здания копится слишком много заказов, вокруг него запускается таймер. Не успели — партия окончена (в бесконечном режиме — штраф).</p>
           <p>В бесконечном режиме все карты и инструменты открыты сразу, а дороги, мосты, тоннели, светофоры, кольца и шоссе не заканчиваются (∞) — поэтому недельных наград нет, стройте сколько хотите.</p>
+          <p>Здания в бесконечном режиме сами не появляются: выберите инструмент «Здания» (клавиша 0), на панели — дом или здание и цвет, затем коснитесь свободной суши. Потяните в сторону, чтобы повернуть подъезд. Коснитесь здания этим инструментом или «Удалением», чтобы убрать его.</p>
         </section>
         <section>
           <h3>${icon('road', 'sm')} Дороги</h3>
@@ -10589,6 +11005,9 @@ class App {
     this.beginSession(() => new Game({ mapId, difficulty, mode: 'play', ui: this, audio: this.audio }));
     if (!this.settings.tutorialDone) this.showTutorial();
     else this.dialogs.toast(`${def.name} · ${DIFFICULTY[difficulty].name}. Удачи!`, 'info');
+    if (this.game && this.game.progression.manual) {
+      this.dialogs.toast('Песочница: выберите на панели дом или здание и цвет, затем коснитесь карты. Потяните — повернёте подъезд.', 'info', 'sandbox', 6000);
+    }
   }
 
   continueGame() {
@@ -10637,7 +11056,9 @@ class App {
     document.body.classList.add('in-game');
     this.hud.reset();
     this.hud.show(true);
-    this.tool = 'road';
+    // Песочница с пустой картой начинается с инструмента «Здания».
+    this.tool = game.progression.manual && game.buildings.count === 0 ? 'place' : 'road';
+    this.canvas.dataset.tool = this.tool;
     this.toolbar.build(game);
     this.toolbar.showContext(false);
     this.input.reset();

@@ -159,6 +159,9 @@ class App {
     this.beginSession(() => new Game({ mapId, difficulty, mode: 'play', ui: this, audio: this.audio }));
     if (!this.settings.tutorialDone) this.showTutorial();
     else this.dialogs.toast(`${def.name} · ${DIFFICULTY[difficulty].name}. Удачи!`, 'info');
+    if (this.game && this.game.progression.manual) {
+      this.dialogs.toast('Песочница: выберите на панели дом или здание и цвет, затем коснитесь карты. Потяните — повернёте подъезд.', 'info', 'sandbox', 6000);
+    }
   }
 
   continueGame() {
@@ -207,7 +210,9 @@ class App {
     document.body.classList.add('in-game');
     this.hud.reset();
     this.hud.show(true);
-    this.tool = 'road';
+    // Песочница с пустой картой начинается с инструмента «Здания».
+    this.tool = game.progression.manual && game.buildings.count === 0 ? 'place' : 'road';
+    this.canvas.dataset.tool = this.tool;
     this.toolbar.build(game);
     this.toolbar.showContext(false);
     this.input.reset();

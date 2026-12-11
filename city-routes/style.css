@@ -490,6 +490,33 @@ body.in-menu #game-ui { display: none; }
 .ctx-actions { display: flex; gap: 8px; }
 .ctx-actions .btn { flex: 1; }
 
+/* Песочница: панель выбора здания */
+#place-panel {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100px + var(--sab));
+  transform: translate(-50%, 16px);
+  opacity: 0;
+  pointer-events: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 20px);
+  background: rgba(255, 255, 255, 0.97);
+  border-radius: 18px;
+  box-shadow: var(--shadow-lg);
+  padding: 8px 12px 8px 8px;
+  transition: opacity 0.2s ease, transform 0.2s ease;
+}
+#place-panel.show { opacity: 1; transform: translate(-50%, 0); pointer-events: auto; }
+.place-kinds { flex-wrap: nowrap; }
+.place-kinds .seg-btn { display: inline-flex; align-items: center; gap: 6px; padding: 7px 10px; }
+.place-kinds .seg-btn .icon { width: 18px; height: 18px; }
+.place-colors { display: flex; gap: 7px; }
+.color-dot { width: 30px; height: 30px; border-radius: 50%; border: none; padding: 0; background: var(--c); cursor: pointer; transition: transform 0.12s ease, box-shadow 0.12s ease; }
+.color-dot.on { box-shadow: 0 0 0 3px #fff, 0 0 0 5px var(--ink); transform: scale(1.06); }
+.place-name { font-size: 12.5px; font-weight: 750; color: var(--ink-2); white-space: nowrap; min-width: 76px; }
+
 /* Подсказка */
 #tooltip {
   position: fixed;
@@ -693,6 +720,9 @@ body.layout-compact .tool-name .short { display: inline; }
 body.layout-compact .tool-count { top: 2px; right: 2px; min-width: 19px; height: 18px; line-height: 18px; font-size: 11px; padding: 0 4px; }
 body.layout-compact .tool-count.inf { font-size: 15px; line-height: 17px; padding: 0 3px; }
 body.layout-compact #context-panel { bottom: calc(82px + var(--sab)); }
+body.layout-compact #place-panel { bottom: calc(82px + var(--sab)); gap: 8px; padding: 6px 8px 6px 6px; }
+body.layout-compact .place-name { display: none; }
+body.layout-compact .color-dot { width: 28px; height: 28px; }
 
 /* --- Альбомная ориентация телефона: панель справа ---------------------------------- */
 
@@ -727,6 +757,7 @@ body.layout-side .tool .tool-icon .icon { width: 22px; height: 22px; }
 body.layout-side .tool-name { display: none; }
 body.layout-side .tool-count { position: static; margin-left: auto; margin-right: 4px; box-shadow: none; }
 body.layout-side .tool-lock { position: static; margin-left: auto; margin-right: 6px; }
+body.layout-side #place-panel { bottom: calc(8px + var(--sab)); left: calc(50% - 44px); }
 body.layout-side #context-panel { bottom: calc(8px + var(--sab)); left: calc(50% - 44px); width: min(460px, calc(100% - 120px)); }
 
 /* --- Меню на узких экранах --------------------------------------------------------- */
