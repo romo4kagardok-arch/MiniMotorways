@@ -375,9 +375,18 @@ export class RoadRenderer {
       }
     }
 
+    // Поворот дома: старый подъезд исчезнет, новый идёт от дома к первой клетке.
+    const rot = b.mode === 'build' ? b.rot : null;
+    if (rot && rot.removeOld) {
+      const p = new Path2D();
+      this.addTile(p, roads, rot.from);
+      ctx.strokeStyle = C.erase;
+      ctx.lineWidth = W * 1.15;
+      ctx.stroke(p);
+    }
     if ((b.mode === 'build' || b.mode === 'straight') && b.path.length) {
       const p = new Path2D();
-      this.segmentPath(p, roads, b.path);
+      this.segmentPath(p, roads, rot ? [rot.house.doorTile, ...b.path] : b.path);
       ctx.strokeStyle = C.preview;
       ctx.lineWidth = W + T * 0.14;
       ctx.globalAlpha = 0.35;
@@ -389,7 +398,7 @@ export class RoadRenderer {
       // Отметки новых клеток (расход сегментов).
       ctx.fillStyle = 'rgba(255,255,255,0.9)';
       for (const t of b.path) {
-        if (roads.kind[t] && !b.isRemoved(t)) continue;
+        if ((roads.kind[t] && !b.isRemoved(t)) || (rot && t === rot.tile)) continue;
         const ter = map.terrain[t];
         ctx.beginPath();
         ctx.arc(((t % w) + 0.5) * T, (((t / w) | 0) + 0.5) * T, T * (ter === TERRAIN.LAND ? 0.06 : 0.09), 0, Math.PI * 2);

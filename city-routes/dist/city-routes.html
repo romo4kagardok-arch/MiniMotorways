@@ -2324,6 +2324,11 @@ class RoadBuilder {
     this.prevTile = -1;
     this.cornerMax = [0, 0, 0, 0];
     this.straightDir = -1;
+    /** Здание, с которого начат жест (его клетки при протягивании пропускаются). */
+    this.startBuilding = -1;
+    /** Дом, который можно повернуть этим жестом, и выбранный поворот (предпросмотр). */
+    this.rotHouse = null;
+    this.rot = null;
   }
 
   get active() {
@@ -2375,7 +2380,13 @@ class RoadBuilder {
     }
     if (tool === 'road' || tool === 'bridge' || tool === 'tunnel') {
       const b = this.map.building[tile];
-      if (b >= 0) tile = this.game.buildings.list[b].driveway;
+      if (b >= 0) {
+        const bld = this.game.buildings.list[b];
+        tile = bld.driveway;
+        this.startBuilding = b;
+        // Дом без подключённой дороги поворачивается подъездом туда, куда тянут.
+        if (tool === 'road' && this.game.buildings.canRotate(bld)) this.rotHouse = bld;
+      }
       if (!this.validStart(tile)) return;
       this.mode = tool === 'road' ? 'build' : 'straight';
       this.path = [tile];
@@ -2420,6 +2431,11 @@ class RoadBuilder {
       this.curTile = tile;
       this.addErase(tile);
       return;
+    }
+    if (this.mode === 'build') {
+      // Указатель над зданием, с которого начали, — это не попытка строить сквозь него.
+      if (this.startBuilding >= 0 && this.map.building[tile] === this.startBuilding) return;
+      if (this.rotHouse && this.path.length === 1 && this.tryRotate(tile)) return;
     }
     const A = this.prevTile;
     const O = this.curTile;
@@ -2467,6 +2483,45 @@ class RoadBuilder {
     return (sy > 0 ? 2 : 0) + (sx > 0 ? 1 : 0);
   }
 
+  /**
+   * Поворот дома в начале жеста: пока от подъезда ещё ничего не протянуто,
+   * подъезд следует за указателем вокруг дома. Только предпросмотр —
+   * применяется при отпускании (commitRotation).
+   */
+  tryRotate(tile) {
+    const h = this.rotHouse;
+    const cur = this.rot ? this.rot.tile : h.driveway;
+    if (tile === cur) return false;
+    const d = this.grid.dirBetween(h.doorTile, tile);
+    if (d < 0 || (d & 1)) return false;
+    if (tile === h.driveway) {
+      this.rot = null;
+    } else {
+      if (this.game.buildings.rotationBlock(h, tile)) return false;
+      this.rot = { house: h, from: h.driveway, tile, dir: d, removeOld: !this.roads.paid[h.driveway] };
+    }
+    this.path = [tile];
+    this.replay();
+    this.invalidTile = -1;
+    this.prevTile = -1;
+    this.curTile = tile;
+    this.cornerMax = [0, 0, 0, 0];
+    this.game.emitBuildTick(0);
+    return true;
+  }
+
+  /** Применяет выбранный поворот дома. Возвращает true, если дом повернулся. */
+  commitRotation() {
+    const r = this.rot;
+    if (!r || this.mode !== 'build') return false;
+    const buildings = this.game.buildings;
+    if (buildings.rotationBlock(r.house, r.tile)) return false;
+    buildings.rotate(r.house, r.tile);
+    this.game.resources.add(this.roads.commit({ type: 'rotate', tiles: [r.from, r.tile] }));
+    this.game.onHouseRotated(r.house);
+    return true;
+  }
+
   tryCornerCut(A, O, B) {
     const p = this.path;
     const n = p.length;
@@ -2487,7 +2542,11 @@ class RoadBuilder {
     const mode = this.mode;
     let result = null;
     try {
-      if (mode === 'build' || mode === 'straight') result = this.commitBuild();
+      if (mode === 'build' || mode === 'straight') {
+        const rotated = this.commitRotation();
+        result = this.commitBuild();
+        if (rotated && !result) result = { placed: 0, rotated: true };
+      }
       else if (mode === 'erase') result = this.commitErase();
       else if (mode === 'tap') result = this.commitSpecial(this.tool, this.startTile);
     } catch (err) {
@@ -2541,6 +2600,7 @@ class RoadBuilder {
   }
 
   isRemoved(t) {
+    if (this.rot && this.rot.removeOld && t === this.rot.from) return true;
     return !!this.removed && this.removed.has(t);
   }
 
@@ -2550,7 +2610,8 @@ class RoadBuilder {
 
   applyStart(tile) {
     this.st.set.add(tile);
-    if (!this.isRoadV(tile)) this.st.used.roads++;
+    // Новый подъезд повёрнутого дома бесплатный, как и прежний.
+    if (!this.isRoadV(tile) && !(this.rot && tile === this.rot.tile)) this.st.used.roads++;
   }
 
   /** Проверка шага p -> t. Возвращает код причины отказа или null. */
@@ -3145,6 +3206,50 @@ class BuildingManager {
       doorTile: doorY * w + doorX,
       driveway: dw,
     };
+  }
+
+  /**
+   * Дом можно поворачивать, пока к его подъезду не подведена дорога, —
+   * так поворот никогда не разрывает уже построенную сеть.
+   */
+  canRotate(b) {
+    return !!b && b.kind === 'house' && !this.roads.conn[b.driveway];
+  }
+
+  /** Можно ли повернуть дом подъездом к соседней клетке tile: null или код причины. */
+  rotationBlock(b, tile) {
+    const map = this.map;
+    const roads = this.roads;
+    const w = map.w;
+    if (!this.canRotate(b)) return b && b.kind === 'house' ? 'connected' : 'kind';
+    if (tile === b.driveway) return 'same';
+    const d = map.grid.dirBetween(b.doorTile, tile);
+    if (d < 0 || (d & 1)) return 'dir';
+    const x = tile % w;
+    const y = (tile / w) | 0;
+    if (x < 1 || y < 1 || x >= w - 1 || y >= map.h - 1) return 'edge';
+    if (!map.inActive(x, y)) return 'area';
+    if (map.building[tile] >= 0) return 'building';
+    if (map.terrain[tile] !== TERRAIN.LAND) return 'terrain';
+    const k = roads.kind[tile];
+    if (k && (k !== KIND.ROAD || roads.link[tile] >= 0 || roads.span[tile] >= 0)) return 'road';
+    return null;
+  }
+
+  /**
+   * Поворачивает дом подъездом к клетке tile (проверка — rotationBlock).
+   * Старый подъезд убирается, если это бесплатная клетка самого дома;
+   * купленная игроком дорога остаётся обычной дорогой.
+   */
+  rotate(b, tile) {
+    const roads = this.roads;
+    const old = b.driveway;
+    roads.link[old] = -1;
+    roads.locked[old] = 0;
+    if (!roads.conn[old] && !roads.paid[old]) roads.removeTile(old);
+    b.driveway = tile;
+    b.doorDir = this.map.grid.dirBetween(b.doorTile, tile);
+    roads.attachBuilding(b);
   }
 
   add(kind, color, place, time) {
@@ -5667,6 +5772,12 @@ class Game {
     this.events.emit('built', info);
   }
 
+  onHouseRotated(house) {
+    this.effects.ripple(house.cx, house.cy, PALETTE[house.color].main, 0.8);
+    this.sfx('tick', { step: 3 });
+    this.events.emit('rotated', { house });
+  }
+
   onErased(info) {
     this.stats.erased += info.count;
     this.sfx('erase');
@@ -6545,7 +6656,10 @@ class BuildingRenderer {
       if (b.x + b.w < view.x0 - 1 || b.x > view.x1 + 1 || b.y + b.h < view.y0 - 2 || b.y > view.y1 + 1) continue;
       const age = time - b.spawnRealTime;
       const s = age < 0.6 ? Math.max(0.01, easeOutBack(clamp(age / 0.6, 0, 1))) : 1;
-      if (b.kind === 'house') this.drawHouse(ctx, b, s, T);
+      if (b.kind === 'house') {
+        const rot = game.builder && game.builder.mode === 'build' ? game.builder.rot : null;
+        this.drawHouse(ctx, b, s, T, this.houseAngle(b, rot && rot.house === b ? rot.dir : b.doorDir, time));
+      }
       else this.drawDestination(ctx, b, s, T, time, game);
     }
     for (const d of game.buildings.destinations) {
@@ -6554,7 +6668,22 @@ class BuildingRenderer {
     }
   }
 
-  drawHouse(ctx, h, s, T) {
+  /** Угол дома с плавным доворотом к нужному направлению подъезда. */
+  houseAngle(h, dir, time) {
+    const target = doorRotation(dir);
+    if (h._ang === undefined || !(time >= h._angT)) {
+      h._ang = target;
+      h._angT = time;
+      return target;
+    }
+    const dt = Math.min(0.1, time - h._angT);
+    h._angT = time;
+    const diff = Math.atan2(Math.sin(target - h._ang), Math.cos(target - h._ang));
+    h._ang = Math.abs(diff) < 0.003 ? target : h._ang + diff * Math.min(1, dt * 16);
+    return h._ang;
+  }
+
+  drawHouse(ctx, h, s, T, angle) {
     const p = PALETTE[h.color];
     const cx = (h.x + 0.5) * T;
     const cy = (h.y + 0.5) * T;
@@ -6566,7 +6695,7 @@ class BuildingRenderer {
     ctx.fillStyle = 'rgba(40,30,20,0.2)';
     rr(ctx, -half + T * 0.05, -half + T * 0.09, size, size, T * 0.1);
     ctx.fill();
-    ctx.rotate(doorRotation(h.doorDir));
+    ctx.rotate(angle);
     // Основание.
     ctx.fillStyle = p.dark;
     rr(ctx, -half, -half, size, size, T * 0.1);
@@ -7278,9 +7407,18 @@ class RoadRenderer {
       }
     }
 
+    // Поворот дома: старый подъезд исчезнет, новый идёт от дома к первой клетке.
+    const rot = b.mode === 'build' ? b.rot : null;
+    if (rot && rot.removeOld) {
+      const p = new Path2D();
+      this.addTile(p, roads, rot.from);
+      ctx.strokeStyle = C.erase;
+      ctx.lineWidth = W * 1.15;
+      ctx.stroke(p);
+    }
     if ((b.mode === 'build' || b.mode === 'straight') && b.path.length) {
       const p = new Path2D();
-      this.segmentPath(p, roads, b.path);
+      this.segmentPath(p, roads, rot ? [rot.house.doorTile, ...b.path] : b.path);
       ctx.strokeStyle = C.preview;
       ctx.lineWidth = W + T * 0.14;
       ctx.globalAlpha = 0.35;
@@ -7292,7 +7430,7 @@ class RoadRenderer {
       // Отметки новых клеток (расход сегментов).
       ctx.fillStyle = 'rgba(255,255,255,0.9)';
       for (const t of b.path) {
-        if (roads.kind[t] && !b.isRemoved(t)) continue;
+        if ((roads.kind[t] && !b.isRemoved(t)) || (rot && t === rot.tile)) continue;
         const ter = map.terrain[t];
         ctx.beginPath();
         ctx.arc(((t % w) + 0.5) * T, (((t / w) | 0) + 0.5) * T, T * (ter === TERRAIN.LAND ? 0.06 : 0.09), 0, Math.PI * 2);
@@ -9312,6 +9450,7 @@ class Menu {
         <section>
           <h3>${icon('road', 'sm')} Дороги</h3>
           <p>Зажмите палец или кнопку мыши и ведите по карте. Дорога соединяется с соседними автоматически, по диагонали тоже. Ведите назад — отмените последние клетки. Каждая клетка расходует сегмент; удаление возвращает его.</p>
+          <p>Начните от домика и потяните в нужную сторону — домик бесплатно повернётся подъездом туда, куда вы строите. Поворачиваются дома, к которым ещё не подведена дорога.</p>
           <p>Мосты и тоннели ставятся сами, когда вы тянете дорогу через воду или горы (если они есть в запасе), — или отдельными инструментами по прямой.</p>
         </section>
         <section>
@@ -9701,6 +9840,7 @@ class App {
     this.saveTimer = AUTOSAVE_INTERVAL;
     this.renderer.setMap(game.map);
     this.focusActiveArea(false);
+    game.events.on('rotated', () => this.haptic(6));
     game.events.on('built', (info) => {
       if (info.placed > 0) this.haptic(8);
     });
@@ -9919,7 +10059,7 @@ class App {
     const dot = (c) => `<i class="dot" style="background:${PALETTE[c].main}"></i>`;
     const touch = matchMedia('(pointer: coarse)').matches;
     const steps = [
-      ['road', 'Соединяйте цвета', `Дома ${dot(0)} отправляют машины к зданиям того же цвета. ${touch ? 'Ведите пальцем' : 'Зажмите кнопку мыши и ведите'} от дома к зданию — так строится дорога.`],
+      ['road', 'Соединяйте цвета', `Дома ${dot(0)} отправляют машины к зданиям того же цвета. ${touch ? 'Ведите пальцем' : 'Зажмите кнопку мыши и ведите'} от дома к зданию — так строится дорога, а домик сам повернётся в её сторону.`],
       ['goal', 'Выполняйте заказы', 'Точки над зданием — заказы. Если их слишком много, запускается таймер перегрузки. Не дайте ему закончиться!'],
       ['jam', 'Следите за пробками', 'Красные участки — пробки. Стройте объезды, светофоры и кольца, удаляйте лишнее и перестраивайте трассы.'],
       ['star', 'Развивайте город', `Каждую неделю — новые дороги и награда на выбор. ${touch ? 'Двумя пальцами двигайте и масштабируйте карту.' : 'Колесо — масштаб, ПКМ — удаление, Пробел — пауза.'}`],

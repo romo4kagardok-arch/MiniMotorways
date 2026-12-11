@@ -156,6 +156,12 @@ export class Game {
     this.events.emit('built', info);
   }
 
+  onHouseRotated(house) {
+    this.effects.ripple(house.cx, house.cy, PALETTE[house.color].main, 0.8);
+    this.sfx('tick', { step: 3 });
+    this.events.emit('rotated', { house });
+  }
+
   onErased(info) {
     this.stats.erased += info.count;
     this.sfx('erase');

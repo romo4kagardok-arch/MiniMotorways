@@ -35,7 +35,10 @@ export class BuildingRenderer {
       if (b.x + b.w < view.x0 - 1 || b.x > view.x1 + 1 || b.y + b.h < view.y0 - 2 || b.y > view.y1 + 1) continue;
       const age = time - b.spawnRealTime;
       const s = age < 0.6 ? Math.max(0.01, easeOutBack(clamp(age / 0.6, 0, 1))) : 1;
-      if (b.kind === 'house') this.drawHouse(ctx, b, s, T);
+      if (b.kind === 'house') {
+        const rot = game.builder && game.builder.mode === 'build' ? game.builder.rot : null;
+        this.drawHouse(ctx, b, s, T, this.houseAngle(b, rot && rot.house === b ? rot.dir : b.doorDir, time));
+      }
       else this.drawDestination(ctx, b, s, T, time, game);
     }
     for (const d of game.buildings.destinations) {
@@ -44,7 +47,22 @@ export class BuildingRenderer {
     }
   }
 
-  drawHouse(ctx, h, s, T) {
+  /** Угол дома с плавным доворотом к нужному направлению подъезда. */
+  houseAngle(h, dir, time) {
+    const target = doorRotation(dir);
+    if (h._ang === undefined || !(time >= h._angT)) {
+      h._ang = target;
+      h._angT = time;
+      return target;
+    }
+    const dt = Math.min(0.1, time - h._angT);
+    h._angT = time;
+    const diff = Math.atan2(Math.sin(target - h._ang), Math.cos(target - h._ang));
+    h._ang = Math.abs(diff) < 0.003 ? target : h._ang + diff * Math.min(1, dt * 16);
+    return h._ang;
+  }
+
+  drawHouse(ctx, h, s, T, angle) {
     const p = PALETTE[h.color];
     const cx = (h.x + 0.5) * T;
     const cy = (h.y + 0.5) * T;
@@ -56,7 +74,7 @@ export class BuildingRenderer {
     ctx.fillStyle = 'rgba(40,30,20,0.2)';
     rr(ctx, -half + T * 0.05, -half + T * 0.09, size, size, T * 0.1);
     ctx.fill();
-    ctx.rotate(doorRotation(h.doorDir));
+    ctx.rotate(angle);
     // Основание.
     ctx.fillStyle = p.dark;
     rr(ctx, -half, -half, size, size, T * 0.1);

@@ -154,6 +154,50 @@ export class BuildingManager {
     };
   }
 
+  /**
+   * Дом можно поворачивать, пока к его подъезду не подведена дорога, —
+   * так поворот никогда не разрывает уже построенную сеть.
+   */
+  canRotate(b) {
+    return !!b && b.kind === 'house' && !this.roads.conn[b.driveway];
+  }
+
+  /** Можно ли повернуть дом подъездом к соседней клетке tile: null или код причины. */
+  rotationBlock(b, tile) {
+    const map = this.map;
+    const roads = this.roads;
+    const w = map.w;
+    if (!this.canRotate(b)) return b && b.kind === 'house' ? 'connected' : 'kind';
+    if (tile === b.driveway) return 'same';
+    const d = map.grid.dirBetween(b.doorTile, tile);
+    if (d < 0 || (d & 1)) return 'dir';
+    const x = tile % w;
+    const y = (tile / w) | 0;
+    if (x < 1 || y < 1 || x >= w - 1 || y >= map.h - 1) return 'edge';
+    if (!map.inActive(x, y)) return 'area';
+    if (map.building[tile] >= 0) return 'building';
+    if (map.terrain[tile] !== TERRAIN.LAND) return 'terrain';
+    const k = roads.kind[tile];
+    if (k && (k !== KIND.ROAD || roads.link[tile] >= 0 || roads.span[tile] >= 0)) return 'road';
+    return null;
+  }
+
+  /**
+   * Поворачивает дом подъездом к клетке tile (проверка — rotationBlock).
+   * Старый подъезд убирается, если это бесплатная клетка самого дома;
+   * купленная игроком дорога остаётся обычной дорогой.
+   */
+  rotate(b, tile) {
+    const roads = this.roads;
+    const old = b.driveway;
+    roads.link[old] = -1;
+    roads.locked[old] = 0;
+    if (!roads.conn[old] && !roads.paid[old]) roads.removeTile(old);
+    b.driveway = tile;
+    b.doorDir = this.map.grid.dirBetween(b.doorTile, tile);
+    roads.attachBuilding(b);
+  }
+
   add(kind, color, place, time) {
     const index = this.list.length;
     const b = kind === 'house' ? new House(index, color, place, time) : new Destination(index, color, place, time);
